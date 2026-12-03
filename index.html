@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CareerOS — AI Career Operating System</title>
+    <meta
+      name="description"
+      content="An AI-powered career operating system connecting discovery, dynamic roadmaps, just-in-time learning, proof-of-work projects, opportunities, living professional identity, and placement readiness."
+    />
+    <meta property="og:title" content="CareerOS — AI Career Operating System" />
+    <meta
+      property="og:description"
+      content="Transform career confusion into career clarity through an interconnected Student Career Graph and AI Career Agent."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('careeros-theme-v1');
+          if (saved !== 'light') {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {
+          document.documentElement.classList.add('dark');
+        }
+      })();
+    </script>
+  </head>
+  <body class="bg-slate-50 text-slate-900 dark:bg-[#070B16] dark:text-slate-100 antialiased selection:bg-violet-200 selection:text-violet-950 dark:selection:bg-violet-600/35 dark:selection:text-violet-100 transition-colors duration-150">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
