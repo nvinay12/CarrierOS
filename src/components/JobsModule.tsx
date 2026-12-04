@@ -748,22 +748,25 @@ export const JobsModule: React.FC<JobsModuleProps> = ({
             return (
               <article
                 key={job.id}
-                className="bg-white dark:bg-[#11182B] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4"
+                className={`rounded-xl p-5 sm:p-6 space-y-4 border ${
+                  job.isSample
+                    ? 'border-dashed border-amber-300/90 dark:border-amber-700/70 bg-amber-50/25 dark:bg-amber-950/15'
+                    : 'bg-white dark:bg-[#11182B] border-slate-200 dark:border-slate-800'
+                }`}
               >
                 {/* Top Metadata + Match Score */}
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <span
-                        className={`font-semibold ${
-                          job.isSample
-                            ? 'text-amber-700 dark:text-amber-400'
-                            : 'text-emerald-700 dark:text-emerald-400'
-                        }`}
-                      >
-                        {job.isSample ? 'Sample Listing' : 'Live Listing'}
-                      </span>
-                      <span aria-hidden="true">·</span>
+                      {job.isSample ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700/70 text-[11px] font-semibold text-amber-900 dark:text-amber-300">
+                          Sample
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                          Live Listing
+                        </span>
+                      )}
                       <span>Source: {job.source || (job.isSample ? 'Sample Benchmark' : 'User Added')}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
@@ -789,7 +792,7 @@ export const JobsModule: React.FC<JobsModuleProps> = ({
                   <div className="sm:text-right shrink-0 space-y-1">
                     <div className="inline-flex items-center gap-1 sm:justify-end">
                       <p className={`text-lg font-bold font-mono tabular-nums ${matchTone}`}>
-                        {match}% Match
+                        {match}% Job Match
                       </p>
                       <ScoreExplainerPopover
                         compact
@@ -807,6 +810,9 @@ export const JobsModule: React.FC<JobsModuleProps> = ({
                         }
                       />
                     </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Mean of {job.requiredSkillIds.length} required skills ({matchDetails.verifiedMatches} verified)
+                    </p>
                     <div className="flex items-center sm:justify-end gap-2">
                       <label htmlFor={`status-${job.id}`} className="sr-only">
                         Application status for {job.company}

@@ -7,9 +7,12 @@ interface SettingsModalProps {
   open: boolean;
   graph: CareerGraph;
   theme: ThemeMode;
+  hasPersonalWorkspace?: boolean;
   onboardingDismissed?: boolean;
   onRestoreOnboarding?: () => void;
   onStartOnboarding?: () => void;
+  onSwitchToPersonal?: () => void;
+  onSwitchToSample?: () => void;
   onClose: () => void;
   onToggleTheme: (next: ThemeMode) => void;
   onUpdateProfile: (profile: {
@@ -27,9 +30,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   graph,
   theme,
+  hasPersonalWorkspace,
   onboardingDismissed,
   onRestoreOnboarding,
   onStartOnboarding,
+  onSwitchToPersonal,
+  onSwitchToSample,
   onClose,
   onToggleTheme,
   onUpdateProfile,
@@ -217,6 +223,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-4 pt-1">
+            {graph.isSampleData && onSwitchToPersonal && (
+              <button
+                type="button"
+                onClick={onSwitchToPersonal}
+                className="text-xs font-semibold text-amber-800 dark:text-amber-300 hover:underline"
+              >
+                {hasPersonalWorkspace ? 'Switch to My Workspace' : 'Create My Workspace'}
+              </button>
+            )}
+            {!graph.isSampleData && onSwitchToSample && (
+              <button
+                type="button"
+                onClick={onSwitchToSample}
+                className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline"
+              >
+                Explore Sample Workspace (keeps yours safe)
+              </button>
+            )}
             {onboardingDismissed && onRestoreOnboarding && (
               <button
                 type="button"
@@ -238,7 +262,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }}
                 className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline"
               >
-                {graph.isSampleData ? 'Switch to my workspace (Setup)' : 'Run 4-step setup wizard'}
+                {graph.isSampleData ? 'Run Personal Setup Wizard' : 'Run 4-step setup wizard'}
               </button>
             )}
           </div>

@@ -23,6 +23,7 @@ import {
   SlidersHorizontal,
   ChevronDown,
   ChevronUp,
+  GitCommitHorizontal,
 } from 'lucide-react';
 import type {
   CareerGraph,
@@ -44,6 +45,10 @@ import {
 import { getEffectiveProjectStage } from '../utils/scoring';
 import { safeJsonDownload } from '../utils/storage';
 import { SkeletonBlock } from './ui/SkeletonBlock';
+import {
+  EVALUATION_STATUS_LABELS,
+  EvaluationHistoryList,
+} from './ui/EvaluationHistoryList';
 
 interface BuildModuleProps {
   graph: CareerGraph;
@@ -66,20 +71,6 @@ const WORKFLOW_STAGES: ProjectWorkflowStage[] = [
   'Verified',
 ];
 
-const STATUS_LABELS: Record<EvaluationStatus, string> = {
-  queued: 'Queued',
-  running: 'Running',
-  completed: 'Completed',
-  tests_failed: 'Tests Failed',
-  build_failed: 'Build Failed',
-  dependency_error: 'Dependency Error',
-  repository_access_error: 'Repository Access Error',
-  timeout: 'Timed Out',
-  unsupported_project: 'Unsupported Project / No Tests',
-  parser_error: 'Could Not Evaluate (Parser Error)',
-  cancelled: 'Cancelled',
-};
-
 export const BuildModule: React.FC<BuildModuleProps> = ({
   graph,
   onRecordEvaluationAttempt,
@@ -96,6 +87,10 @@ export const BuildModule: React.FC<BuildModuleProps> = ({
   const [timeoutInputs, setTimeoutInputs] = useState<Record<string, number>>({});
   const [configOpenIds, setConfigOpenIds] = useState<Record<string, boolean>>({});
   const [historyOpenIds, setHistoryOpenIds] = useState<Record<string, boolean>>({});
+  const [recoveryPickerMode, setRecoveryPickerMode] = useState<
+    Record<string, 'branch' | 'commit' | null>
+  >({});
+  const [recoveryPickerValue, setRecoveryPickerValue] = useState<Record<string, string>>({});
 
   const [preflightByProj, setPreflightByProj] = useState<Record<string, PreflightDiagnostics>>({});
   const [preflightBusyId, setPreflightBusyId] = useState<string | null>(null);
@@ -1255,8 +1250,61 @@ export const BuildModule: React.FC<BuildModuleProps> = ({
                             : 'text-amber-800 dark:text-amber-300'
                         }`}
                       >
-                        Status: {STATUS_LABELS[latestAttempt.evaluationStatus]}
+                        Status: {EVALUATION_STATUS_LABELS[latestAttempt.evaluationStatus]}
                       </span>
+                    </div>
+
+                    {/* Prominent Side-by-Side Score Before vs Score After Comparison */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div className="p-3 rounded-lg bg-white dark:bg-[#0D1426] border border-slate-200 dark:border-slate-800">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Score Before
+                        </p>
+                        <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                          {latestAttempt.scoreBeforeEvaluation}%
+                        </p>
+                      </div>
+
+                      <div className="p-3 rounded-lg bg-white dark:bg-[#0D1426] border border-slate-200 dark:border-slate-800 flex flex-col justify-center">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Score Change
+                        </p>
+                        <p
+                          className={`text-sm font-bold font-mono tabular-nums mt-0.5 ${
+                            latestAttempt.evaluationStatus === 'completed' &&
+                            latestAttempt.scoreAfterEvaluation !== null
+                              ? latestAttempt.scoreAfterEvaluation -
+                                  latestAttempt.scoreBeforeEvaluation >=
+                                0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {latestAttempt.evaluationStatus === 'completed' &&
+                          latestAttempt.scoreAfterEvaluation !== null
+                            ? `${latestAttempt.scoreAfterEvaluation - latestAttempt.scoreBeforeEvaluation >= 0 ? '+' : ''}${latestAttempt.scoreAfterEvaluation - latestAttempt.scoreBeforeEvaluation}%`
+                            : '0% (No change)'}
+                        </p>
+                      </div>
+
+                      <div
+                        className={`p-3 rounded-lg border ${
+                          latestAttempt.evaluationStatus === 'completed'
+                            ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-white dark:bg-[#0D1426] border-amber-300 dark:border-amber-800/70'
+                        }`}
+                      >
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Score After
+                        </p>
+                        <p className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                          {latestAttempt.evaluationStatus === 'completed' &&
+                          latestAttempt.scoreAfterEvaluation !== null
+                            ? `${latestAttempt.scoreAfterEvaluation}%`
+                            : `Preserved (${latestAttempt.scoreBeforeEvaluation}%)`}
+                        </p>
+                      </div>
                     </div>
 
                     {/* Structured Evaluation Metrics Grid (NEVER shows "0%" when not completed!) */}
@@ -1289,57 +1337,13 @@ export const BuildModule: React.FC<BuildModuleProps> = ({
                       </div>
                       <div>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Build · Dependencies
+                          Build · Dependencies · Source
                         </p>
-                        <p className="font-semibold text-slate-900 dark:text-slate-100 capitalize">
-                          {latestAttempt.buildStatus.replace('_', ' ')} · {latestAttempt.dependencyStatus}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Score Before
-                        </p>
-                        <p className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                          {latestAttempt.scoreBeforeEvaluation}%
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Score After
-                        </p>
-                        <p className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                          {latestAttempt.evaluationStatus === 'completed' &&
-                          latestAttempt.scoreAfterEvaluation !== null
-                            ? `${latestAttempt.scoreAfterEvaluation}%`
-                            : `Preserved (${latestAttempt.scoreBeforeEvaluation}%)`}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Score Change
-                        </p>
-                        <p
-                          className={`font-mono tabular-nums font-semibold ${
-                            latestAttempt.evaluationStatus === 'completed' &&
-                            latestAttempt.scoreAfterEvaluation !== null
-                              ? latestAttempt.scoreAfterEvaluation - latestAttempt.scoreBeforeEvaluation >= 0
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-amber-700 dark:text-amber-400'
-                              : 'text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          {latestAttempt.evaluationStatus === 'completed' &&
-                          latestAttempt.scoreAfterEvaluation !== null
-                            ? `${latestAttempt.scoreAfterEvaluation - latestAttempt.scoreBeforeEvaluation >= 0 ? '+' : ''}${latestAttempt.scoreAfterEvaluation - latestAttempt.scoreBeforeEvaluation}%`
-                            : 'No change'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Score Source
-                        </p>
-                        <p className="font-mono text-[11px] text-slate-700 dark:text-slate-300 truncate">
-                          {latestAttempt.scoreSource}
+                        <p className="font-semibold text-slate-900 dark:text-slate-100 capitalize truncate">
+                          {latestAttempt.buildStatus.replace('_', ' ')} · {latestAttempt.dependencyStatus} ·{' '}
+                          <span className="font-mono font-normal normal-case">
+                            {latestAttempt.scoreSource}
+                          </span>
                         </p>
                       </div>
                     </div>
@@ -1353,65 +1357,141 @@ export const BuildModule: React.FC<BuildModuleProps> = ({
                       </div>
                     )}
 
-                    {/* Retry & Recovery Bar (Requirement 6) */}
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
-                      <button
-                        type="button"
-                        disabled={isBusy || retriesRemaining <= 0}
-                        onClick={() =>
-                          handleRunEvaluation(proj, {
-                            branchOverride: latestAttempt.commitShaOrBranch,
-                          })
-                        }
-                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        Retry Same Commit ({retriesRemaining}/{MAX_RETRIES_PER_COMMIT} left)
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setConfigOpenIds((prev) => ({ ...prev, [proj.id]: true }))
-                        }
-                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11182B] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium"
-                      >
-                        <SlidersHorizontal className="w-3.5 h-3.5" />
-                        Fix Config / Switch Branch
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadLogs(proj, latestAttempt)}
-                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11182B] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        Download Raw Logs
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleCopyDiagnostics(latestAttempt)}
-                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11182B] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        Copy Diagnostics
-                      </button>
-
-                      {reportedTickets[latestAttempt.evaluationId] ? (
-                        <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
-                          Reported: {reportedTickets[latestAttempt.evaluationId]}
-                        </span>
-                      ) : (
+                    {/* All 6 Explicit Recovery Tools */}
+                    <div className="space-y-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          disabled={reportingId === proj.id}
-                          onClick={() => handleReportEvaluatorIssue(proj, latestAttempt)}
-                          className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:underline text-xs font-medium"
+                          disabled={isBusy || retriesRemaining <= 0}
+                          onClick={() =>
+                            handleRunEvaluation(proj, {
+                              branchOverride: latestAttempt.commitShaOrBranch,
+                            })
+                          }
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium"
                         >
-                          <Bug className="w-3.5 h-3.5" />
-                          Report Issue
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Retry same commit ({retriesRemaining}/{MAX_RETRIES_PER_COMMIT} left)
                         </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecoveryPickerMode((prev) => ({
+                              ...prev,
+                              [proj.id]: prev[proj.id] === 'branch' ? null : 'branch',
+                            }));
+                            setRecoveryPickerValue((prev) => ({
+                              ...prev,
+                              [proj.id]: latestAttempt.branch || 'main',
+                            }));
+                          }}
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11182B] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium"
+                        >
+                          <GitBranch className="w-3.5 h-3.5" />
+                          Select another branch
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecoveryPickerMode((prev) => ({
+                              ...prev,
+                              [proj.id]: prev[proj.id] === 'commit' ? null : 'commit',
+                            }));
+                            setRecoveryPickerValue((prev) => ({
+                              ...prev,
+                              [proj.id]: '',
+                            }));
+                          }}
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11182B] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium"
+                        >
+                          <GitCommitHorizontal className="w-3.5 h-3.5" />
+                          Select another commit
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadLogs(proj, latestAttempt)}
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11182B] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Download logs
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleCopyDiagnostics(latestAttempt)}
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11182B] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy diagnostic details
+                        </button>
+
+                        {reportedTickets[latestAttempt.evaluationId] ? (
+                          <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+                            Reported: {reportedTickets[latestAttempt.evaluationId]}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={reportingId === proj.id}
+                            onClick={() => handleReportEvaluatorIssue(proj, latestAttempt)}
+                            className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:underline text-xs font-medium"
+                          >
+                            <Bug className="w-3.5 h-3.5" />
+                            Report evaluation issue
+                          </button>
+                        )}
+                      </div>
+
+                      {recoveryPickerMode[proj.id] && (
+                        <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg bg-white dark:bg-[#0D1426] border border-slate-200 dark:border-slate-700">
+                          <input
+                            type="text"
+                            value={recoveryPickerValue[proj.id] ?? ''}
+                            onChange={(e) =>
+                              setRecoveryPickerValue((prev) => ({
+                                ...prev,
+                                [proj.id]: e.target.value,
+                              }))
+                            }
+                            placeholder={
+                              recoveryPickerMode[proj.id] === 'branch'
+                                ? 'Enter branch name (e.g. feature/fix-redis-tests)'
+                                : 'Enter commit SHA (e.g. 9f3c21a)'
+                            }
+                            aria-label={
+                              recoveryPickerMode[proj.id] === 'branch'
+                                ? 'Target branch name'
+                                : 'Target commit SHA'
+                            }
+                            className="flex-1 min-w-[200px] min-h-[34px] px-2.5 py-1 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11182B] text-slate-900 dark:text-slate-100"
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy || !(recoveryPickerValue[proj.id] ?? '').trim()}
+                            onClick={() => {
+                              const nextRef = (recoveryPickerValue[proj.id] ?? '').trim();
+                              if (!nextRef) return;
+                              setBranchInputs((prev) => ({ ...prev, [proj.id]: nextRef }));
+                              setRecoveryPickerMode((prev) => ({ ...prev, [proj.id]: null }));
+                              handleRunEvaluation(proj, { branchOverride: nextRef });
+                            }}
+                            className="min-h-[34px] px-3 py-1 rounded-md bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium"
+                          >
+                            Run on {recoveryPickerMode[proj.id] === 'branch' ? 'Branch' : 'Commit'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRecoveryPickerMode((prev) => ({ ...prev, [proj.id]: null }))
+                            }
+                            className="min-h-[34px] px-2.5 py-1 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -1728,64 +1808,37 @@ export const BuildModule: React.FC<BuildModuleProps> = ({
                   </>
                 )}
 
-                {/* Preserved Evaluation History & Audit Log (Requirement 2) */}
-                {projAttempts.length > 0 && (
-                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setHistoryOpenIds((prev) => ({
-                          ...prev,
-                          [proj.id]: !prev[proj.id],
-                        }))
-                      }
-                      className="flex items-center justify-between w-full text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <History className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
-                        Evaluation &amp; Score History ({projAttempts.length} preserved{' '}
-                        {projAttempts.length === 1 ? 'attempt' : 'attempts'})
-                      </span>
-                      {historyOpenIds[proj.id] ? (
-                        <ChevronUp className="w-4 h-4" />
-                      ) : (
-                        <ChevronDown className="w-4 h-4" />
-                      )}
-                    </button>
-
-                    {historyOpenIds[proj.id] && (
-                      <div className="mt-3 space-y-2">
-                        {projAttempts.map((att) => (
-                          <div
-                            key={att.evaluationId}
-                            className="p-3 rounded-lg bg-slate-50 dark:bg-[#0D1426] border border-slate-200/80 dark:border-slate-800 text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                          >
-                            <div className="space-y-0.5 min-w-0">
-                              <div className="flex flex-wrap items-center gap-2 font-medium text-slate-900 dark:text-slate-100">
-                                <span className="font-mono">Attempt #{att.attemptNumber}</span>
-                                <span>· {STATUS_LABELS[att.evaluationStatus]}</span>
-                                <span className="font-mono text-slate-500 dark:text-slate-400">
-                                  ({att.commitShaOrBranch})
-                                </span>
-                              </div>
-                              <p className="text-slate-500 dark:text-slate-400 truncate">
-                                {att.evaluationId} · {new Date(att.timestamp).toLocaleString()} · Source:{' '}
-                                {att.scoreSource} · {att.evaluatorVersion}
-                              </p>
-                            </div>
-                            <div className="font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200 shrink-0">
-                              {att.scoreBeforeEvaluation}% →{' '}
-                              {att.evaluationStatus === 'completed' &&
-                              att.scoreAfterEvaluation !== null
-                                ? `${att.scoreAfterEvaluation}%`
-                                : `${att.scoreBeforeEvaluation}% (preserved)`}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                {/* Preserved Evaluation History & 16-Field Audit Log (Every Project) */}
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setHistoryOpenIds((prev) => ({
+                        ...prev,
+                        [proj.id]: !prev[proj.id],
+                      }))
+                    }
+                    aria-expanded={Boolean(historyOpenIds[proj.id])}
+                    className="flex items-center justify-between w-full text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
+                      Evaluation History ({projAttempts.length} preserved{' '}
+                      {projAttempts.length === 1 ? 'attempt' : 'attempts'})
+                    </span>
+                    {historyOpenIds[proj.id] ? (
+                      <ChevronUp className="w-4 h-4" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4" />
                     )}
-                  </div>
-                )}
+                  </button>
+
+                  {historyOpenIds[proj.id] && (
+                    <div className="mt-3">
+                      <EvaluationHistoryList attempts={projAttempts} />
+                    </div>
+                  )}
+                </div>
               </article>
             );
           })}

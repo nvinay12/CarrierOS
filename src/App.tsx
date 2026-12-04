@@ -58,14 +58,13 @@ import {
   ACTIVE_MODULE_STORAGE_KEY,
   CHAT_STORAGE_KEY,
   FEEDBACK_STORAGE_KEY,
-  GRAPH_STORAGE_KEY,
   INITIAL_MESSAGES,
   INTERVIEW_STORAGE_KEY,
   ONBOARDING_COMPLETED_KEY,
   ONBOARDING_STORAGE_KEY,
   THEME_STORAGE_KEY,
   cloneInitialGraph,
-  hasSavedCareerGraph,
+  hasPersonalWorkspace,
   loadActiveModule,
   loadChatMessages,
   loadFeedbackHistory,
@@ -74,6 +73,8 @@ import {
   loadOnboardingCompleted,
   loadOnboardingDismissed,
   loadThemePreference,
+  saveWorkspaceGraph,
+  switchWorkspaceMode,
 } from './utils/storage';
 import { Tooltip } from './components/ui/Tooltip';
 
@@ -154,6 +155,7 @@ function evaluateRoadmapStatuses(updated: CareerGraph): CareerGraph {
 
 export default function App() {
   const [graph, setGraph] = useState<CareerGraph>(loadInitialGraph);
+  const [hasPersonalSaved, setHasPersonalSaved] = useState<boolean>(hasPersonalWorkspace);
   const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(loadOnboardingCompleted);
   const [activeModule, setActiveModule] = useState<ModuleId>(loadActiveModule);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -206,10 +208,9 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(GRAPH_STORAGE_KEY, JSON.stringify(graph));
-    } catch {
-      // Ignore quota errors
+    saveWorkspaceGraph(graph);
+    if (graph.isSampleData === false) {
+      setHasPersonalSaved(true);
     }
   }, [graph]);
 
@@ -374,10 +375,15 @@ export default function App() {
     [graph.skills]
   );
 
-  // Onboarding flows
+  // Onboarding & isolated workspace switching flows
   const handleCompleteOnboardingPersonal = (personalGraph: CareerGraph) => {
-    const evaluated = evaluateRoadmapStatuses(personalGraph);
+    const evaluated = evaluateRoadmapStatuses({
+      ...personalGraph,
+      isSampleData: false,
+    });
+    saveWorkspaceGraph(evaluated);
     setGraph(evaluated);
+    setHasPersonalSaved(true);
     setMessages(INITIAL_MESSAGES);
     setInterviewHistory({});
     setActiveModule('discover');
@@ -385,21 +391,46 @@ export default function App() {
     pushToast({
       tone: 'success',
       title: `Workspace created for ${personalGraph.studentName}`,
-      description: `Calibrated to ${personalGraph.northStarRole}.`,
+      description: `Calibrated to ${personalGraph.northStarRole}. Isolated from Sample Workspace.`,
     });
   };
 
   const handleUseSampleWorkspace = () => {
-    if (!hasSavedCareerGraph() || !graph.isSampleData) {
-      setGraph(cloneInitialGraph());
+    // Save current personal edits before switching so personal scores & history remain untouched
+    if (graph.isSampleData === false) {
+      saveWorkspaceGraph(graph);
     }
+    const switched = switchWorkspaceMode('sample');
+    setGraph(switched.graph ?? cloneInitialGraph());
+    setHasPersonalSaved(switched.hasPersonalWorkspace);
     setActiveModule('discover');
     setOnboardingCompleted(true);
     pushToast({
       tone: 'info',
-      title: 'Exploring Sample Workspace',
-      description: 'You can switch to your personal workspace anytime.',
+      title: 'Sample Workspace active',
+      description: switched.hasPersonalWorkspace
+        ? 'Your personal workspace is safely preserved and isolated.'
+        : 'Create your personal workspace anytime to track real progress.',
     });
+  };
+
+  const handleSwitchToPersonalWorkspace = () => {
+    setSettingsOpen(false);
+    setMobileNavOpen(false);
+    const switched = switchWorkspaceMode('personal');
+    if (switched.graph) {
+      setGraph(switched.graph);
+      setHasPersonalSaved(true);
+      setActiveModule('discover');
+      setOnboardingCompleted(true);
+      pushToast({
+        tone: 'success',
+        title: `Switched to ${switched.graph.studentName}'s Workspace`,
+        description: 'Your personal scores and evaluation history are loaded.',
+      });
+    } else {
+      setOnboardingCompleted(false);
+    }
   };
 
   const handleStartPersonalSetup = () => {
@@ -456,10 +487,18 @@ export default function App() {
           if (s.id !== skillId) return s;
           const nextLevel =
             updates.level !== undefined ? Math.round(updates.level) : s.level;
+          const nextSource =
+            updates.scoreSource ??
+            (updates.verified === true
+              ? 'manual_review'
+              : updates.verified === false && updates.level !== undefined
+                ? 'self_reported'
+                : s.scoreSource ?? 'self_reported');
           return {
             ...s,
             ...updates,
             level: nextLevel,
+            scoreSource: nextSource,
             bestVerifiedScore: s.bestVerifiedScore,
           };
         }),
@@ -534,6 +573,7 @@ export default function App() {
             ...s,
             conceptScore: Math.min(100, Math.max(impact.after, prevConcept + mod.skillBoost)),
             level: impact.after,
+            scoreSource: s.verified ? s.scoreSource : 'quiz_based',
           };
         }),
       }),
@@ -1145,6 +1185,11 @@ export default function App() {
               <span className="font-display font-bold text-sm tracking-tight text-slate-900 dark:text-white shrink-0">
                 CareerOS
               </span>
+              {graph.isSampleData && (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700/70 text-[10px] font-semibold text-amber-900 dark:text-amber-300 shrink-0">
+                  Sample Workspace
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => handleSelectModule('discover')}
@@ -1214,9 +1259,33 @@ export default function App() {
               <h1 className="font-display font-bold text-lg tracking-tight text-slate-900 dark:text-white">
                 CareerOS
               </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {graph.isSampleData ? 'Sample workspace' : graph.studentName}
-              </p>
+              {graph.isSampleData ? (
+                <div className="mt-1 space-y-1">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700/70 text-[11px] font-semibold text-amber-900 dark:text-amber-300">
+                    Sample Workspace
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleSwitchToPersonalWorkspace}
+                    className="block text-[11px] font-semibold text-violet-700 dark:text-violet-400 hover:underline"
+                  >
+                    {hasPersonalSaved ? 'Switch to My Workspace →' : 'Create My Workspace →'}
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-0.5 space-y-0.5">
+                  <p className="text-xs font-medium text-slate-700 dark:text-slate-300 truncate">
+                    {graph.studentName}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleUseSampleWorkspace}
+                    className="block text-[11px] text-slate-500 dark:text-slate-400 hover:text-amber-700 dark:hover:text-amber-300 hover:underline"
+                  >
+                    Explore Sample Workspace
+                  </button>
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -1377,6 +1446,16 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {graph.isSampleData ? (
+              <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700/70 text-[11px] font-semibold text-amber-900 dark:text-amber-300 whitespace-nowrap">
+                Sample Workspace
+              </span>
+            ) : (
+              <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 whitespace-nowrap">
+                My Workspace
+              </span>
+            )}
+
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
@@ -1416,24 +1495,26 @@ export default function App() {
           tabIndex={-1}
           className="flex-1 p-4 sm:p-6 lg:p-8 xl:p-10 pb-24 lg:pb-10 overflow-y-auto space-y-6 focus:outline-none"
         >
-          {/* Explicit Sample Workspace Notice */}
+          {/* Persistent Unmistakable Sample Workspace Notice & Isolation Banner */}
           {graph.isSampleData && (
             <div
               role="status"
-              className="max-w-5xl rounded-xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/90 dark:bg-amber-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 no-print"
+              className="max-w-5xl rounded-xl border-2 border-dashed border-amber-400/90 dark:border-amber-600/70 bg-amber-50/90 dark:bg-amber-950/30 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 no-print"
             >
-              <div className="text-xs text-amber-950 dark:text-amber-200">
-                <span className="font-semibold">Sample workspace</span>{' '}
-                <span className="text-amber-800 dark:text-amber-300">
-                  — Exploring {graph.studentName}&apos;s demo profile and sample listings. Create your own workspace to track your real progress.
+              <div className="flex flex-wrap items-center gap-2.5 text-xs text-amber-950 dark:text-amber-200 min-w-0">
+                <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-200/80 dark:bg-amber-900/80 border border-amber-400/80 dark:border-amber-700 font-bold text-amber-950 dark:text-amber-200 shrink-0">
+                  Sample Workspace
+                </span>
+                <span className="text-amber-900 dark:text-amber-200">
+                  Viewing {graph.studentName}&apos;s isolated demo profile and sample listings. Sample scores never mix with your personal workspace.
                 </span>
               </div>
               <button
                 type="button"
-                onClick={handleStartPersonalSetup}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-600 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                onClick={handleSwitchToPersonalWorkspace}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-700 hover:bg-amber-600 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
               >
-                Switch to my workspace
+                {hasPersonalSaved ? 'Switch to My Workspace' : 'Create My Workspace'}
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -1564,9 +1645,15 @@ export default function App() {
         open={settingsOpen}
         graph={graph}
         theme={theme}
+        hasPersonalWorkspace={hasPersonalSaved}
         onboardingDismissed={onboardingDismissed}
         onRestoreOnboarding={() => setOnboardingDismissed(false)}
         onStartOnboarding={handleStartPersonalSetup}
+        onSwitchToPersonal={handleSwitchToPersonalWorkspace}
+        onSwitchToSample={() => {
+          setSettingsOpen(false);
+          handleUseSampleWorkspace();
+        }}
         onClose={() => setSettingsOpen(false)}
         onToggleTheme={setTheme}
         onUpdateProfile={handleUpdateProfile}

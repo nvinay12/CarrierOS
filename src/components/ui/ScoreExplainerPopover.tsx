@@ -60,11 +60,11 @@ export const ScoreExplainerPopover: React.FC<ScoreExplainerPopoverProps> = ({
         aria-label={label}
         className={`inline-flex items-center gap-1 rounded-md text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
           compact
-            ? 'p-1 text-slate-400 hover:text-violet-600 dark:hover:text-violet-400'
-            : 'px-2 py-1 text-slate-500 dark:text-slate-400 hover:text-violet-700 dark:hover:text-violet-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+            ? 'p-1 text-slate-600 hover:text-violet-700 dark:text-slate-400 dark:hover:text-violet-400'
+            : 'px-2 py-1 text-slate-600 dark:text-slate-400 hover:text-violet-700 dark:hover:text-violet-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
         }`}
       >
-        <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+        <HelpCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
         {!compact && <span className="whitespace-nowrap">{label}</span>}
       </button>
 
@@ -82,9 +82,9 @@ export const ScoreExplainerPopover: React.FC<ScoreExplainerPopoverProps> = ({
               type="button"
               onClick={() => setOpen(false)}
               aria-label="Close score explanation"
-              className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              className="p-0.5 rounded text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
 

@@ -43,12 +43,12 @@ export const FormattedAiText: React.FC<FormattedAiTextProps> = ({ text }) => {
         if (lines.length === 1 && /^#{1,3}\s+/.test(lines[0])) {
           const clean = lines[0].replace(/^#{1,3}\s+/, '');
           return (
-            <h4
+            <h3
               key={bIdx}
               className="text-xs font-semibold text-slate-900 dark:text-slate-100 pt-0.5"
             >
               {renderInline(clean)}
-            </h4>
+            </h3>
           );
         }
 
@@ -85,12 +85,12 @@ export const FormattedAiText: React.FC<FormattedAiTextProps> = ({ text }) => {
             {lines.map((line, lIdx) => {
               if (/^#{1,3}\s+/.test(line)) {
                 return (
-                  <h4
+                  <h3
                     key={lIdx}
                     className="text-xs font-semibold text-slate-900 dark:text-slate-100"
                   >
                     {renderInline(line.replace(/^#{1,3}\s+/, ''))}
-                  </h4>
+                  </h3>
                 );
               }
               if (/^[-*•]\s+/.test(line)) {

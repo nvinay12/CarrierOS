@@ -16,6 +16,63 @@ export interface SkillEvidenceBreakdown {
   hasVerifiedProject: boolean;
 }
 
+export type ScoreProvenanceLabel =
+  | 'Repository-verified'
+  | 'Manually reviewed'
+  | 'Quiz-based'
+  | 'AI-estimated'
+  | 'Self-reported';
+
+export const PROVENANCE_DESCRIPTIONS: Record<ScoreProvenanceLabel, string> = {
+  'Repository-verified': 'Measured by a completed server-validated repository test run.',
+  'Manually reviewed': 'Confirmed via manual skill or architecture review.',
+  'Quiz-based': 'Derived from passing a Learn Concept Check quiz.',
+  'AI-estimated': 'Estimated from AI-parsed job description or rubric analysis.',
+  'Self-reported': 'Entered by you during onboarding or skill calibration.',
+};
+
+export function getSkillProvenanceLabel(
+  skill: SkillNode,
+  graph: CareerGraph
+): ScoreProvenanceLabel {
+  const hasCompletedRepoRun = (graph.evaluationHistory ?? []).some(
+    (att) =>
+      att.evaluationStatus === 'completed' &&
+      (att.affectedSkillIds.includes(skill.id) || att.targetSkill === skill.id) &&
+      (att.scoreSource === 'verified_test_suite' ||
+        att.scoreSource === 'explicit_zero_score_test_suite')
+  );
+
+  if (
+    hasCompletedRepoRun ||
+    skill.scoreSource === 'verified_test_suite' ||
+    skill.scoreSource === 'explicit_zero_score_test_suite' ||
+    skill.scoreSource === 'repository_verified'
+  ) {
+    return 'Repository-verified';
+  }
+  if (skill.scoreSource === 'manual_review') {
+    return 'Manually reviewed';
+  }
+  if (skill.scoreSource === 'ai_estimated') {
+    return 'AI-estimated';
+  }
+  if (
+    skill.scoreSource === 'quiz_based' ||
+    (!skill.verified &&
+      graph.learningModules.some((m) => m.targetSkillId === skill.id && m.completed))
+  ) {
+    return 'Quiz-based';
+  }
+  if (skill.verified) {
+    const hasLinkedRepo = graph.projects.some(
+      (p) => p.verified && p.skillIds.includes(skill.id) && Boolean(p.repoUrl)
+    );
+    return hasLinkedRepo ? 'Repository-verified' : 'Manually reviewed';
+  }
+  return 'Self-reported';
+}
+
 /**
  * Separates Concept Knowledge (quizzes/modules), Applied Evidence (practice & self-calibration),
  * and Verified Experience (verified proof-of-work builds) cleanly so a quiz alone never implies

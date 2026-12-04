@@ -313,24 +313,24 @@ export function formatEvaluationOutcomeMessage(params: {
     return `Repository access failed: reconnect GitHub and retry. Your previous score of ${prev}% was preserved.`;
   }
   if (status === 'unsupported_project') {
-    return `No supported tests were found: add tests before requesting verification. Your previous score of ${prev}% was preserved.`;
+    return `No supported tests found: add tests before requesting verification. Your previous score of ${prev}% was preserved.`;
+  }
+  if (status === 'timeout') {
+    return `Evaluation timed out: no score change was made. Your previous score of ${prev}% was preserved.`;
   }
   if (status === 'dependency_error') {
     return errorMessage
-      ? `Evaluation could not be completed because ${errorMessage.replace(/\.$/, '')}. Your previous score of ${prev}% was preserved.`
-      : `Evaluation could not run: dependency setup failed. Your previous score of ${prev}% was preserved.`;
+      ? `Evaluation could not run: ${errorMessage.replace(/\.$/, '')}. Your previous score of ${prev}% was preserved.`
+      : `Evaluation could not run: your previous score of ${prev}% was preserved.`;
   }
   if (status === 'build_failed') {
-    return `Evaluation could not be completed because the project build failed. Your previous score of ${prev}% was preserved.`;
-  }
-  if (status === 'timeout') {
-    return `Evaluation could not be completed because execution timed out. Your previous score of ${prev}% was preserved.`;
+    return `Evaluation could not run: the project build failed. Your previous score of ${prev}% was preserved.`;
   }
   if (status === 'parser_error') {
-    return `Evaluation could not run: test output could not be validated cleanly. Your previous score of ${prev}% was preserved.`;
+    return `Evaluation could not run: your previous score of ${prev}% was preserved.`;
   }
   if (status === 'cancelled') {
-    return `Evaluation was cancelled: your previous score of ${prev}% was preserved.`;
+    return `Evaluation cancelled: your previous score of ${prev}% was preserved.`;
   }
 
   return `Evaluation could not run: your previous score of ${prev}% was preserved.`;
@@ -499,17 +499,6 @@ export function applyEvaluationResultToGraph(
             }),
     };
 
-    const nextProjects: ProjectProof[] = graph.projects.map((p) =>
-      p.id === attempt.projectId
-        ? {
-            ...p,
-            lastEvaluationId: safePreservedAttempt.evaluationId,
-            branchOrCommit: attempt.commitShaOrBranch || p.branchOrCommit,
-            workflowStage: p.verified ? 'Verified' : 'Submitted',
-          }
-        : p
-    );
-
     return {
       appliedScoreUpdate: false,
       superseded: false,
@@ -518,7 +507,6 @@ export function applyEvaluationResultToGraph(
       graph: {
         ...graph,
         version: currentVersion + 1,
-        projects: nextProjects,
         evaluationHistory: [...existingHistory, safePreservedAttempt],
         latestEvaluationSequenceByProject: nextSeqMap,
       },

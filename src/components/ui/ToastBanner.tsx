@@ -81,9 +81,9 @@ export const ToastBanner: React.FC<ToastBannerProps> = ({ toasts, onDismiss }) =
                 type="button"
                 onClick={() => onDismiss(toast.id)}
                 aria-label="Dismiss notification"
-                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                className="p-1 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>

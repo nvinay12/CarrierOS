@@ -1,10 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cloneInitialGraph } from '../src/utils/storage.js';
+import {
+  cloneInitialGraph,
+  loadInitialGraph,
+  loadWorkspaceState,
+  saveWorkspaceGraph,
+  switchWorkspaceMode,
+  type StorageLike,
+} from '../src/utils/storage.js';
+import { createPersonalCareerGraph } from '../src/data/initialGraph.js';
 import {
   EVALUATOR_VERSION,
   MAX_RETRIES_PER_COMMIT,
   applyEvaluationResultToGraph,
+  formatEvaluationOutcomeMessage,
   isValidNumericScore,
   resetSkillScoresWithConfirmation,
   validateEvaluationPayload,
@@ -673,4 +682,231 @@ test('10. Unvalidated client request, version conflict, and unconfirmed reset ca
   const blockedReset = resetSkillScoresWithConfirmation(graph, { confirmed: false });
   assert.equal(blockedReset.resetApplied, false);
   assert.equal(blockedReset.graph.skills.find((s) => s.id === 'python')?.level, 72);
+});
+
+test('11. Exact user-facing outcome messages and no project stage mutation on non-completed runs', async () => {
+  assert.equal(
+    formatEvaluationOutcomeMessage({ status: 'completed', scoreBefore: 42, scoreAfter: 58 }),
+    'Evaluation completed: score changed from 42% to 58%.'
+  );
+  assert.match(
+    formatEvaluationOutcomeMessage({ status: 'tests_failed', scoreBefore: 42, scoreAfter: null }),
+    /^Tests failed: your score was not changed\./
+  );
+  assert.match(
+    formatEvaluationOutcomeMessage({ status: 'dependency_error', scoreBefore: 42, scoreAfter: null }),
+    /^Evaluation could not run: your previous score of 42% was preserved\./
+  );
+  assert.equal(
+    formatEvaluationOutcomeMessage({
+      status: 'repository_access_error',
+      scoreBefore: 42,
+      scoreAfter: null,
+    }),
+    'Repository access failed: reconnect GitHub and retry. Your previous score of 42% was preserved.'
+  );
+  assert.match(
+    formatEvaluationOutcomeMessage({
+      status: 'unsupported_project',
+      scoreBefore: 42,
+      scoreAfter: null,
+    }),
+    /^No supported tests found: add tests before requesting verification\./
+  );
+  assert.match(
+    formatEvaluationOutcomeMessage({ status: 'timeout', scoreBefore: 42, scoreAfter: null }),
+    /^Evaluation timed out: no score change was made\./
+  );
+
+  // Ensure project workflowStage stays untouched on failed evaluation
+  const coordinator = new EvaluationCoordinator();
+  const baseGraph = makeGraphWithSkill('redis', 42, true);
+  baseGraph.projects = baseGraph.projects.map((p) =>
+    p.id === 'proj-2' ? { ...p, workflowStage: 'In Progress', verified: false } : p
+  );
+
+  const failedRun = await coordinator.evaluate(
+    {
+      idempotencyKey: 'idem-stage-check',
+      projectId: 'proj-2',
+      projectTitle: 'Redis Limiter',
+      projectDescription: 'Spec',
+      techStack: ['Redis'],
+      branchOrCommit: 'feature/broken',
+      targetSkillIds: ['redis'],
+      currentSkillScores: { redis: 42 },
+      graphVersion: baseGraph.version,
+    },
+    {
+      inspectRepo: async () => MOCK_ACCESSIBLE_REPO,
+      runEvaluation: async () => ({
+        rawCandidate: {
+          status: 'tests_failed',
+          commitShaOrBranch: 'feature/broken',
+          testCommandStarted: true,
+          buildRequired: true,
+          buildStatus: 'passed',
+          testsDiscovered: 6,
+          passedTests: 2,
+          failedTests: 4,
+          skippedTests: 0,
+          validExitStatus: true,
+          exitCode: 1,
+          outputParsed: true,
+          rawTestOutput: '4 tests failed',
+          evaluatorVersion: EVALUATOR_VERSION,
+        },
+      }),
+    }
+  );
+
+  const applied = applyEvaluationResultToGraph(baseGraph, failedRun.attempt);
+  const projectAfter = applied.graph.projects.find((p) => p.id === 'proj-2');
+  assert.equal(projectAfter?.workflowStage, 'In Progress');
+  assert.equal(projectAfter?.verified, false);
+});
+
+test('12. Evaluation history, bestVerifiedScore, commit SHA, and scores persist across app reload', async () => {
+  const store = new Map<string, string>();
+  const mockStorage: StorageLike = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => {
+      store.set(k, v);
+    },
+  };
+
+  let personalGraph = createPersonalCareerGraph({
+    studentName: 'Priya Nair',
+    studentEmail: 'priya@example.edu',
+    collegeYear: '4th Year B.Tech CSE',
+    university: 'NIT Surathkal',
+    northStarRole: 'AI Backend Engineer',
+    skills: [
+      {
+        id: 'redis',
+        name: 'Redis & Caching',
+        category: 'Backend',
+        level: 42,
+        verified: false,
+        conceptScore: 42,
+        appliedScore: 42,
+        verifiedScore: 0,
+        scoreSource: 'self_reported',
+      },
+    ],
+    starterProject: {
+      title: 'Distributed Cache Gateway',
+      description: 'Sliding window limiter in Redis',
+      techStack: ['Redis', 'Python'],
+    },
+  });
+
+  const projId = personalGraph.projects[0].id;
+  const coordinator = new EvaluationCoordinator();
+
+  const res = await coordinator.evaluate(
+    {
+      idempotencyKey: 'idem-persist-1',
+      projectId: projId,
+      projectTitle: 'Distributed Cache Gateway',
+      projectDescription: 'Spec',
+      techStack: ['Redis', 'Python'],
+      repoUrl: 'https://github.com/priya/cache-gateway',
+      branchOrCommit: 'main',
+      targetSkillIds: ['redis'],
+      currentSkillScores: { redis: 42 },
+      graphVersion: 1,
+    },
+    {
+      inspectRepo: async () => ({ ...MOCK_ACCESSIBLE_REPO, resolvedCommitSha: 'deadbeef99' }),
+      runEvaluation: async () => ({
+        rawCandidate: {
+          status: 'completed',
+          commitShaOrBranch: 'deadbeef99',
+          testCommandStarted: true,
+          buildRequired: true,
+          buildStatus: 'passed',
+          dependencyStatus: 'installed',
+          testsDiscovered: 9,
+          passedTests: 9,
+          failedTests: 0,
+          skippedTests: 0,
+          validExitStatus: true,
+          exitCode: 0,
+          outputParsed: true,
+          rawTestOutput: '9 passed in 0.4s',
+          evaluatorVersion: EVALUATOR_VERSION,
+          explicitScore: 58,
+        },
+      }),
+    }
+  );
+
+  personalGraph = applyEvaluationResultToGraph(personalGraph, res.attempt).graph;
+  saveWorkspaceGraph(personalGraph, mockStorage);
+
+  // Simulate full browser reload reading from storage
+  const reloaded = loadInitialGraph(mockStorage);
+  assert.equal(reloaded.isSampleData, false);
+  assert.equal(reloaded.studentName, 'Priya Nair');
+  assert.equal(reloaded.skills.find((s) => s.id === 'redis')?.level, 58);
+  assert.equal(reloaded.skills.find((s) => s.id === 'redis')?.bestVerifiedScore, 58);
+  assert.equal(reloaded.skills.find((s) => s.id === 'redis')?.lastEvaluatedCommit, 'deadbeef99');
+  assert.equal(reloaded.evaluationHistory?.length, 1);
+  assert.equal(reloaded.evaluationHistory?.[0].repositoryUrl, 'https://github.com/priya/cache-gateway');
+  assert.equal(reloaded.evaluationHistory?.[0].testsDiscovered, 9);
+  assert.equal(reloaded.evaluationHistory?.[0].passedTests, 9);
+});
+
+test('13. Sample workspace and personal workspace remain strictly isolated without mixing scores', () => {
+  const store = new Map<string, string>();
+  const mockStorage: StorageLike = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => {
+      store.set(k, v);
+    },
+  };
+
+  const personal = createPersonalCareerGraph({
+    studentName: 'Kabir Sen',
+    studentEmail: 'kabir@example.edu',
+    collegeYear: '3rd Year',
+    university: 'IIIT Hyderabad',
+    northStarRole: 'AI Backend Engineer',
+    skills: [
+      {
+        id: 'python',
+        name: 'Python & AsyncIO',
+        category: 'Backend',
+        level: 91,
+        verified: true,
+        bestVerifiedScore: 91,
+        scoreSource: 'verified_test_suite',
+      },
+    ],
+  });
+  saveWorkspaceGraph(personal, mockStorage);
+
+  // Switch to Sample Workspace and modify a sample score
+  const toSample = switchWorkspaceMode('sample', mockStorage);
+  assert.equal(toSample.mode, 'sample');
+  assert.equal(toSample.hasPersonalWorkspace, true);
+  assert.ok(toSample.graph);
+  const editedSample: CareerGraph = {
+    ...toSample.graph!,
+    isSampleData: true,
+    skills: toSample.graph!.skills.map((s) => (s.id === 'python' ? { ...s, level: 12 } : s)),
+  };
+  saveWorkspaceGraph(editedSample, mockStorage);
+
+  // Reloading while in sample mode reads sample graph (python=12), personal stays untouched
+  const sampleReload = loadWorkspaceState(mockStorage);
+  assert.equal(sampleReload.mode, 'sample');
+  assert.equal(sampleReload.graph.skills.find((s) => s.id === 'python')?.level, 12);
+
+  // Switching back to Personal Workspace restores Kabir's exact 91% score without mixing sample scores
+  const backToPersonal = switchWorkspaceMode('personal', mockStorage);
+  assert.equal(backToPersonal.mode, 'personal');
+  assert.equal(backToPersonal.graph?.studentName, 'Kabir Sen');
+  assert.equal(backToPersonal.graph?.skills.find((s) => s.id === 'python')?.level, 91);
 });

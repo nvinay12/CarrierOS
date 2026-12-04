@@ -221,9 +221,14 @@ export const RoadmapModule: React.FC<RoadmapModuleProps> = ({ graph, onNavigate 
             </div>
 
             <div className="md:col-span-5 space-y-3 md:border-l md:border-slate-200 dark:md:border-slate-800 md:pl-6">
-              <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                Required Skill Threshold (65%+ to clear)
-              </p>
+              <div>
+                <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Roadmap Threshold Progress (65%+ to clear)
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Each milestone turns completed once all required skills reach 65%+ and upstream phases are cleared.
+                </p>
+              </div>
               <div className="space-y-2.5">
                 {selectedStep.requiredSkillIds.map((id) => {
                   const sk = graph.skills.find((s) => s.id === id);
@@ -231,12 +236,15 @@ export const RoadmapModule: React.FC<RoadmapModuleProps> = ({ graph, onNavigate 
                   const met = sk.level >= 65;
                   return (
                     <div key={id} className="space-y-1">
-                      <div className="flex justify-between text-xs">
-                        <span className="text-slate-800 dark:text-slate-200 font-medium">
-                          {sk.name}
+                      <div className="flex justify-between items-center gap-2 text-xs">
+                        <span className="text-slate-800 dark:text-slate-200 font-medium truncate">
+                          {sk.name}{' '}
+                          <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                            ({sk.verified ? 'Verified' : 'Concept/Applied'})
+                          </span>
                         </span>
                         <span
-                          className={`font-mono tabular-nums font-semibold ${
+                          className={`font-mono tabular-nums font-semibold shrink-0 ${
                             met
                               ? 'text-emerald-700 dark:text-emerald-400'
                               : 'text-amber-700 dark:text-amber-400'

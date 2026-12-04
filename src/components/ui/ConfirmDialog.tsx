@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useRef } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
+import { useDialogA11y } from '../../utils/useDialogA11y';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -22,27 +23,15 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    previousFocusRef.current = document.activeElement as HTMLElement | null;
-    document.body.style.overflow = 'hidden';
-    const timer = setTimeout(() => cancelBtnRef.current?.focus(), 20);
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => {
-      clearTimeout(timer);
-      document.body.style.overflow = '';
-      window.removeEventListener('keydown', handleKey);
-      previousFocusRef.current?.focus?.();
-    };
-  }, [open, onCancel]);
+  useDialogA11y({
+    open,
+    dialogRef,
+    initialFocusRef: cancelBtnRef,
+    onClose: onCancel,
+  });
 
   if (!open) return null;
 
@@ -52,15 +41,19 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
+      aria-describedby="confirm-dialog-desc"
       onClick={onCancel}
     >
       <div
-        className="w-full max-w-md rounded-xl bg-white dark:bg-[#11182B] border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="w-full max-w-md rounded-xl bg-white dark:bg-[#11182B] border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4 focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             <div
+              aria-hidden="true"
               className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
                 destructive
                   ? 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-400'
@@ -70,13 +63,16 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
               <AlertTriangle className="w-4 h-4" />
             </div>
             <div>
-              <h3
+              <h2
                 id="confirm-dialog-title"
                 className="text-sm font-semibold text-slate-900 dark:text-slate-100"
               >
                 {title}
-              </h3>
-              <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+              </h2>
+              <p
+                id="confirm-dialog-desc"
+                className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed"
+              >
                 {description}
               </p>
             </div>
@@ -86,9 +82,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             onClick={onCancel}
             aria-label="Close dialog"
-            className="p-1.5 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+            className="p-1.5 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 

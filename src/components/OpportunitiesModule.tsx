@@ -366,21 +366,24 @@ export const OpportunitiesModule: React.FC<OpportunitiesModuleProps> = ({
             return (
               <article
                 key={opp.id}
-                className="bg-white dark:bg-[#11182B] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4"
+                className={`rounded-xl p-5 sm:p-6 space-y-4 border ${
+                  opp.isSample
+                    ? 'border-dashed border-amber-300/90 dark:border-amber-700/70 bg-amber-50/25 dark:bg-amber-950/15'
+                    : 'bg-white dark:bg-[#11182B] border-slate-200 dark:border-slate-800'
+                }`}
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <span
-                        className={`font-semibold ${
-                          opp.isSample
-                            ? 'text-amber-700 dark:text-amber-400'
-                            : 'text-emerald-700 dark:text-emerald-400'
-                        }`}
-                      >
-                        {opp.isSample ? 'Sample Cohort' : 'Live Listing'}
-                      </span>
-                      <span aria-hidden="true">·</span>
+                      {opp.isSample ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700/70 text-[11px] font-semibold text-amber-900 dark:text-amber-300">
+                          Sample
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                          Live Listing
+                        </span>
+                      )}
                       <span>{opp.type}</span>
                       <span aria-hidden="true">·</span>
                       <span>{opp.organizer}</span>

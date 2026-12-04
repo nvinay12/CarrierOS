@@ -79,6 +79,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
         conceptScore: Math.round(lvl * 0.7),
         appliedScore: lvl,
         verifiedScore: 0,
+        scoreSource: 'self_reported',
       };
     });
     return [...catalogNodes, ...customSkills];
@@ -187,6 +188,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
         conceptScore: Math.round(customSkillLevel * 0.7),
         appliedScore: customSkillLevel,
         verifiedScore: 0,
+        scoreSource: 'self_reported',
       },
     ]);
     setCustomSkillName('');

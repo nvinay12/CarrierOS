@@ -16,19 +16,25 @@ import {
   Award,
   CalendarClock,
   AlertTriangle,
+  History,
 } from 'lucide-react';
 import type {
   CareerGraph,
+  EvaluationAttemptRecord,
   InterviewRecord,
   ModuleId,
   SkillCategory,
   SkillNode,
 } from '../types/careeros';
 import { ScoreExplainerPopover } from './ui/ScoreExplainerPopover';
+import { EvaluationHistoryList } from './ui/EvaluationHistoryList';
 import {
+  PROVENANCE_DESCRIPTIONS,
   computeRoleReadinessExplanation,
   getSkillEvidenceBreakdown,
+  getSkillProvenanceLabel,
   previewLearnSkillImpact,
+  type ScoreProvenanceLabel,
 } from '../utils/scoring';
 
 interface DiscoverModuleProps {
@@ -76,6 +82,29 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
   const [editCategory, setEditCategory] = useState<SkillCategory>('Backend');
   const [editVerified, setEditVerified] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+  const [skillHistoryOpen, setSkillHistoryOpen] = useState<Record<string, boolean>>({});
+
+  const provenanceBadgeClass = (label: ScoreProvenanceLabel) => {
+    switch (label) {
+      case 'Repository-verified':
+        return 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800/80 text-emerald-800 dark:text-emerald-300';
+      case 'Manually reviewed':
+        return 'bg-teal-50 dark:bg-teal-950/60 border-teal-200 dark:border-teal-800/80 text-teal-800 dark:text-teal-300';
+      case 'Quiz-based':
+        return 'bg-violet-50 dark:bg-violet-950/60 border-violet-200 dark:border-violet-800/80 text-violet-800 dark:text-violet-300';
+      case 'AI-estimated':
+        return 'bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800/80 text-sky-800 dark:text-sky-300';
+      default:
+        return 'bg-slate-100 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300';
+    }
+  };
+
+  const getAttemptsForSkill = (skillId: string): EvaluationAttemptRecord[] =>
+    [...(graph.evaluationHistory ?? [])]
+      .filter(
+        (att) => att.affectedSkillIds.includes(skillId) || att.targetSkill === skillId
+      )
+      .sort((a, b) => b.attemptNumber - a.attemptNumber);
 
   const activeSimulation =
     graph.roleSimulations.find((r) => r.role === graph.northStarRole) ??
@@ -262,7 +291,8 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
     const oppItems = graph.opportunities.slice(0, 2).map((o) => ({
       id: o.id,
       title: o.title,
-      meta: `${o.type} · ${o.deadline}${o.isSample ? ' · Sample' : ''}`,
+      meta: `${o.type} · ${o.deadline}`,
+      isSample: Boolean(o.isSample),
       score: computeMatchScore(o.requiredSkills),
       scoreLabel: 'Graph Fit',
       module: 'opportunities' as ModuleId,
@@ -275,7 +305,8 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
       .map((j) => ({
         id: j.id,
         title: `${j.company} — ${j.role}`,
-        meta: `${j.workMode ?? 'Hybrid'} · ${j.deadline ?? 'Rolling'}${j.isSample ? ' · Sample' : ''}`,
+        meta: `${j.workMode ?? 'Hybrid'} · ${j.deadline ?? 'Rolling'}`,
+        isSample: Boolean(j.isSample),
         score: computeMatchScore(j.requiredSkillIds),
         scoreLabel: 'Job Match',
         module: 'jobs' as ModuleId,
@@ -337,6 +368,7 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
       conceptScore: Math.round(level * 0.7),
       appliedScore: level,
       verifiedScore: 0,
+      scoreSource: 'self_reported',
       custom: true,
     });
 
@@ -417,10 +449,10 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
           </p>
         </div>
 
-        <div className="md:w-64 shrink-0 pt-3 md:pt-0 border-t md:border-t-0 md:border-l border-slate-100 dark:border-slate-800 md:pl-6 space-y-2">
+        <div className="md:w-72 shrink-0 pt-3 md:pt-0 border-t md:border-t-0 md:border-l border-slate-100 dark:border-slate-800 md:pl-6 space-y-2">
           <div className="flex items-baseline justify-between gap-2">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Overall Readiness
+              Overall Role Readiness
             </span>
             <span className="font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-white">
               {northStarReadiness}%
@@ -432,18 +464,19 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
               style={{ width: `${northStarReadiness}%` }}
             />
           </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              {graph.skills.filter((s) => s.verified).length}/{graph.skills.length} skills verified
-            </span>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+            Average score of your core target-role skills ({graph.skills.filter((s) => s.verified).length}/{graph.skills.length} verified).
+          </p>
+          <div className="flex items-center justify-end">
             <ScoreExplainerPopover
               align="right"
-              title="How Overall Readiness Works"
+              title="How Overall Role Readiness Works"
               summary={readinessExplanation.formula}
               improvementNote={readinessExplanation.nextImprovementTip}
               bullets={[
                 'Concept Knowledge (Learn): builds conceptual understanding up to ~45–60%.',
-                'Verified Experience (Build): confirms real-world proof and unlocks 65%+ milestones.',
+                'Applied Experience: hands-on practice & self-calibrated proficiency.',
+                'Verified Experience (Build): repository-verified proof unlocking 65%+ milestones.',
               ]}
             />
           </div>
@@ -519,6 +552,7 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
               <ul className="divide-y divide-slate-100 dark:divide-slate-800">
                 {topThreeGaps.map((sk) => {
                   const breakdown = getSkillEvidenceBreakdown(sk, graph);
+                  const provenance = getSkillProvenanceLabel(sk, graph);
                   const matchingMod = graph.learningModules.find(
                     (m) => m.targetSkillId === sk.id && !m.completed
                   );
@@ -529,19 +563,27 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
                   return (
                     <li key={sk.id} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
-                          {sk.name}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {sk.name}
+                          </span>
+                          <span
+                            title={PROVENANCE_DESCRIPTIONS[provenance]}
+                            className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium ${provenanceBadgeClass(provenance)}`}
+                          >
+                            {provenance}
+                          </span>
+                        </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <span className="font-mono tabular-nums font-semibold text-amber-700 dark:text-amber-400">
-                            {sk.level}%
+                            Skill {sk.level}%
                           </span>
                           <ScoreExplainerPopover
                             compact
                             align="right"
                             label={`How ${sk.name} score works`}
-                            title={`${sk.name} Score`}
-                            summary="Skill readiness separates Concept Knowledge (quizzes), Applied Evidence (self-calibration & drafts), and Verified Experience (reviewed Build repositories)."
+                            title={`${sk.name} Score (${provenance})`}
+                            summary="Skill Score blends Concept Knowledge (quizzes), Applied Experience (practice), and Verified Experience (repo test runs)."
                             evidenceBreakdown={breakdown}
                             improvementNote={
                               impact && matchingMod
@@ -558,7 +600,7 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
                         />
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                        Concept {breakdown.conceptKnowledge}% · Applied {breakdown.appliedEvidence}% · Verified {breakdown.verifiedExperience}%
+                        Concept {breakdown.conceptKnowledge}% · Applied Experience {breakdown.appliedEvidence}% · Verified {breakdown.verifiedExperience}%
                       </p>
                     </li>
                   );
@@ -614,7 +656,7 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
 
                 <div className="space-y-1">
                   <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                    <span>Threshold progress (65%+ target)</span>
+                    <span>Roadmap Threshold Progress (65%+ target)</span>
                     <span className="font-mono tabular-nums font-semibold text-violet-700 dark:text-violet-400">
                       {milestoneSummary.activeProgress}%
                     </span>
@@ -625,6 +667,9 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
                       style={{ width: `${milestoneSummary.activeProgress}%` }}
                     />
                   </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                    Measures how close this milestone&apos;s prerequisite skills are to the 65% unlock benchmark.
+                  </p>
                 </div>
 
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -734,36 +779,53 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
                 No tracked jobs or opportunities yet. Add a role in Jobs to analyze fit.
               </p>
             ) : (
-              <ul className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                {upcomingItems.map((item) => (
-                  <li key={item.id} className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => onNavigate(item.module)}
-                        className="font-medium text-slate-900 dark:text-slate-100 hover:text-violet-700 dark:hover:text-violet-300 truncate block text-left"
-                      >
-                        {item.title}
-                      </button>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {item.meta}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <span className="font-mono tabular-nums font-semibold text-violet-700 dark:text-violet-400">
-                        {item.score}%
-                      </span>
-                      <ScoreExplainerPopover
-                        compact
-                        align="right"
-                        label={`How ${item.scoreLabel} works`}
-                        title={`${item.scoreLabel}: ${item.score}%`}
-                        summary={item.explainer}
-                      />
-                    </div>
-                  </li>
-                ))}
-              </ul>
+              <>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Job Match &amp; Graph Fit average your proficiency across each role&apos;s required skills.
+                </p>
+                <ul className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {upcomingItems.map((item) => (
+                    <li
+                      key={item.id}
+                      className={`py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2 ${
+                        item.isSample ? 'px-2 -mx-2 rounded-lg bg-amber-50/40 dark:bg-amber-950/15' : ''
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {item.isSample && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700/70 text-[10px] font-semibold text-amber-900 dark:text-amber-300 shrink-0">
+                              Sample
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onNavigate(item.module)}
+                            className="font-medium text-slate-900 dark:text-slate-100 hover:text-violet-700 dark:hover:text-violet-300 truncate block text-left"
+                          >
+                            {item.title}
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {item.meta}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="font-mono tabular-nums font-semibold text-violet-700 dark:text-violet-400">
+                          {item.score}%
+                        </span>
+                        <ScoreExplainerPopover
+                          compact
+                          align="right"
+                          label={`How ${item.scoreLabel} works`}
+                          title={`${item.scoreLabel}: ${item.score}%`}
+                          summary={item.explainer}
+                        />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
           </div>
 
@@ -880,10 +942,10 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
               <div>
                 <h3 className="font-semibold text-base text-slate-900 dark:text-slate-100">
-                  Live Skill Vector
+                  Live Skill Vector &amp; Evaluation History
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Manage your tracked skills. Concept checks lift Concept Knowledge; Build projects establish Verified Experience.
+                  Every Skill Score shows its provenance badge and splits Concept Knowledge, Applied Experience, and Verified Experience. Click Evaluation History on any skill to inspect repository runs and preserved audit logs.
                 </p>
               </div>
 
@@ -1087,6 +1149,9 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
                   const isPriority = activeSimulation?.prioritySkillIds.includes(skill.id);
                   const isEditing = editingSkillId === skill.id;
                   const breakdown = getSkillEvidenceBreakdown(skill, graph);
+                  const provenance = getSkillProvenanceLabel(skill, graph);
+                  const skillAttempts = getAttemptsForSkill(skill.id);
+                  const historyOpen = Boolean(skillHistoryOpen[skill.id]);
 
                   if (isEditing) {
                     return (
@@ -1176,85 +1241,120 @@ export const DiscoverModule: React.FC<DiscoverModuleProps> = ({
                   }
 
                   return (
-                    <div
-                      key={skill.id}
-                      className="py-3.5 grid grid-cols-1 sm:grid-cols-12 items-center gap-3"
-                    >
-                      <div className="sm:col-span-4 flex items-center gap-2 min-w-0">
-                        <span className="font-medium text-sm text-slate-900 dark:text-slate-100 truncate">
-                          {skill.name}
-                        </span>
-                        {skill.verified && (
-                          <CheckCircle2
-                            className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0"
-                            aria-label="Verified experience"
-                          />
-                        )}
-                      </div>
+                    <div key={skill.id} className="py-3.5 space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-3">
+                        <div className="sm:col-span-4 space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-medium text-sm text-slate-900 dark:text-slate-100 truncate">
+                              {skill.name}
+                            </span>
+                            {skill.verified && (
+                              <CheckCircle2
+                                className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0"
+                                aria-label="Verified experience"
+                              />
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              title={PROVENANCE_DESCRIPTIONS[provenance]}
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium ${provenanceBadgeClass(provenance)}`}
+                            >
+                              {provenance}
+                            </span>
+                          </div>
+                        </div>
 
-                      <div className="sm:col-span-4 text-xs text-slate-500 dark:text-slate-400 space-y-0.5">
-                        <div>
-                          <span>{skill.category}</span>
-                          {isPriority && (
-                            <>
-                              <span aria-hidden="true"> · </span>
-                              <span className="text-violet-700 dark:text-violet-400 font-medium">
-                                Core target
-                              </span>
-                            </>
+                        <div className="sm:col-span-4 text-xs text-slate-500 dark:text-slate-400 space-y-0.5">
+                          <div>
+                            <span>{skill.category}</span>
+                            {isPriority && (
+                              <>
+                                <span aria-hidden="true"> · </span>
+                                <span className="text-violet-700 dark:text-violet-400 font-medium">
+                                  Core target
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-[11px] font-mono tabular-nums">
+                            Concept Knowledge {breakdown.conceptKnowledge}% · Applied Experience {breakdown.appliedEvidence}% · Verified {breakdown.verifiedExperience}%
+                          </p>
+                          {(skill.bestVerifiedScore !== undefined || skill.lastEvaluatedCommit) && (
+                            <p className="text-[11px] font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                              {skill.bestVerifiedScore !== undefined ? `Best verified ${skill.bestVerifiedScore}%` : ''}
+                              {skill.bestVerifiedScore !== undefined && skill.lastEvaluatedCommit ? ' · ' : ''}
+                              {skill.lastEvaluatedCommit ? `Commit ${skill.lastEvaluatedCommit}` : ''}
+                            </p>
                           )}
                         </div>
-                        <p className="text-[11px] font-mono tabular-nums">
-                          Concept {breakdown.conceptKnowledge}% · Applied {breakdown.appliedEvidence}% · Verified {breakdown.verifiedExperience}%
-                        </p>
-                        {(skill.bestVerifiedScore !== undefined || skill.lastEvaluatedCommit) && (
-                          <p className="text-[11px] font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                            {skill.bestVerifiedScore !== undefined ? `Best verified ${skill.bestVerifiedScore}%` : ''}
-                            {skill.bestVerifiedScore !== undefined && skill.lastEvaluatedCommit ? ' · ' : ''}
-                            {skill.lastEvaluatedCommit ? `Commit ${skill.lastEvaluatedCommit}` : ''}
+
+                        <div className="sm:col-span-2">
+                          <div className="h-2 w-full bg-slate-100 dark:bg-[#0D1426] rounded-full overflow-hidden">
+                            <div
+                              className={`h-full transition-all duration-300 ${
+                                skill.level >= 70
+                                  ? 'bg-emerald-600 dark:bg-emerald-500'
+                                  : skill.level >= 45
+                                    ? 'bg-violet-600 dark:bg-violet-500'
+                                    : 'bg-amber-600 dark:bg-amber-500'
+                              }`}
+                              style={{ width: `${skill.level}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="sm:col-span-2 flex items-center justify-between sm:justify-end gap-2">
+                          <span className="font-mono text-xs font-semibold tabular-nums text-slate-800 dark:text-slate-200">
+                            {skill.level}%
+                          </span>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSkillHistoryOpen((prev) => ({
+                                  ...prev,
+                                  [skill.id]: !prev[skill.id],
+                                }))
+                              }
+                              aria-expanded={historyOpen}
+                              aria-label={`Evaluation History for ${skill.name} (${skillAttempts.length})`}
+                              title="View Evaluation History"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <History className="w-3 h-3 text-violet-600 dark:text-violet-400" />
+                              <span className="font-mono tabular-nums">{skillAttempts.length}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditSkill(skill)}
+                              aria-label={`Edit ${skill.name}`}
+                              className="p-2 rounded-md text-slate-400 hover:text-violet-700 dark:hover:text-violet-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteSkill(skill.id)}
+                              aria-label={`Delete ${skill.name}`}
+                              className="p-2 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {historyOpen && (
+                        <div className="pt-2 pl-2 sm:pl-4 border-l-2 border-violet-300 dark:border-violet-700/70 space-y-2">
+                          <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                            Evaluation History — {skill.name} ({skillAttempts.length} preserved{' '}
+                            {skillAttempts.length === 1 ? 'attempt' : 'attempts'})
                           </p>
-                        )}
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <div className="h-2 w-full bg-slate-100 dark:bg-[#0D1426] rounded-full overflow-hidden">
-                          <div
-                            className={`h-full transition-all duration-300 ${
-                              skill.level >= 70
-                                ? 'bg-emerald-600 dark:bg-emerald-500'
-                                : skill.level >= 45
-                                  ? 'bg-violet-600 dark:bg-violet-500'
-                                  : 'bg-amber-600 dark:bg-amber-500'
-                            }`}
-                            style={{ width: `${skill.level}%` }}
-                          />
+                          <EvaluationHistoryList attempts={skillAttempts} skillId={skill.id} />
                         </div>
-                      </div>
-
-                      <div className="sm:col-span-2 flex items-center justify-between sm:justify-end gap-2">
-                        <span className="font-mono text-xs font-semibold tabular-nums text-slate-800 dark:text-slate-200">
-                          {skill.level}%
-                        </span>
-
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => startEditSkill(skill)}
-                            aria-label={`Edit ${skill.name}`}
-                            className="p-2 rounded-md text-slate-400 hover:text-violet-700 dark:hover:text-violet-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteSkill(skill.id)}
-                            aria-label={`Delete ${skill.name}`}
-                            className="p-2 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
+                      )}
                     </div>
                   );
                 })}

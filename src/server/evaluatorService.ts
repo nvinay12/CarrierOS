@@ -14,6 +14,17 @@ import {
   type RawEvaluationCandidate,
 } from '../utils/evaluationEngine.js';
 
+import {
+  isDisallowedHost,
+  validatePublicRepoUrl,
+} from '../utils/validation.js';
+
+export { isDisallowedHost };
+
+const MAX_CACHE_ENTRIES = 500;
+const MAX_HISTORY_PER_PROJECT = 50;
+const MAX_ISSUE_REPORTS = 200;
+
 export interface GitHubRepoSnapshot {
   provided: boolean;
   accessible: boolean;
@@ -35,39 +46,6 @@ export interface GitHubRepoSnapshot {
     devDependencies?: Record<string, string>;
     engines?: Record<string, string>;
   } | null;
-}
-
-export function isDisallowedHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (
-    host === 'localhost' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host === '::' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.localhost')
-  ) {
-    return true;
-  }
-  if (
-    host.startsWith('127.') ||
-    host.startsWith('10.') ||
-    host.startsWith('192.168.') ||
-    host.startsWith('169.254.') ||
-    host.startsWith('fc') ||
-    host.startsWith('fd') ||
-    host.startsWith('fe80:') ||
-    host.startsWith('::ffff:')
-  ) {
-    return true;
-  }
-  const match172 = /^172\.(\d{1,3})\./.exec(host);
-  if (match172) {
-    const secondOctet = Number(match172[1]);
-    if (secondOctet >= 16 && secondOctet <= 31) return true;
-  }
-  return false;
 }
 
 async function fetchJsonWithAbort(url: string, timeoutMs = 4000): Promise<{
@@ -111,29 +89,19 @@ export async function inspectPublicGitHubRepository(
     };
   }
 
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
+  const urlCheck = validatePublicRepoUrl(trimmed);
+  if (!urlCheck.valid || !urlCheck.url) {
+    const isMalformed = urlCheck.error?.includes('valid repository URL');
     return {
       provided: true,
       accessible: false,
       errorStatus: 'repository_access_error',
-      errorMessage: 'Repository URL is malformed. Provide a valid https://github.com/owner/repo link.',
+      errorMessage: isMalformed
+        ? 'Repository URL is malformed. Provide a valid https://github.com/owner/repo link.'
+        : 'Private or local network URLs are blocked. Use a public https:// repository URL.',
     };
   }
-
-  if (
-    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
-    isDisallowedHost(parsed.hostname)
-  ) {
-    return {
-      provided: true,
-      accessible: false,
-      errorStatus: 'repository_access_error',
-      errorMessage: 'Private or local network URLs are blocked. Use a public https:// repository URL.',
-    };
-  }
+  const parsed = new URL(urlCheck.url);
 
   const host = parsed.hostname.toLowerCase();
   if (host !== 'github.com' && host !== 'www.github.com') {
@@ -494,6 +462,22 @@ export class EvaluationCoordinator {
     return this.historyByProject.get(projectId) ?? [];
   }
 
+  private appendProjectHistory(projectId: string, attempt: EvaluationAttemptRecord) {
+    const prev = this.historyByProject.get(projectId) ?? [];
+    const next = [...prev, attempt].slice(-MAX_HISTORY_PER_PROJECT);
+    this.historyByProject.set(projectId, next);
+  }
+
+  private setIdempotencyEntry(key: string, value: ServerEvaluateResponse) {
+    if (this.idempotencyMap.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = this.idempotencyMap.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.idempotencyMap.delete(oldestKey);
+      }
+    }
+    this.idempotencyMap.set(key, value);
+  }
+
   reportIssue(input: { evaluationId?: string; projectId?: string; summary: string }) {
     const ticketId = `EVAL-INC-${Date.now().toString(36).toUpperCase()}`;
     const record = {
@@ -504,6 +488,9 @@ export class EvaluationCoordinator {
       createdAt: new Date().toISOString(),
     };
     this.issueReports.unshift(record);
+    if (this.issueReports.length > MAX_ISSUE_REPORTS) {
+      this.issueReports.length = MAX_ISSUE_REPORTS;
+    }
     return record;
   }
 
@@ -699,13 +686,13 @@ export class EvaluationCoordinator {
         preflight,
         serverValidated: true,
       };
-      this.historyByProject.set(projectId, [...prevHistory, attempt]);
+      this.appendProjectHistory(projectId, attempt);
       const resp: ServerEvaluateResponse = {
         attempt,
         deduplicated: false,
         retriesRemaining,
       };
-      this.idempotencyMap.set(idempotencyKey, resp);
+      this.setIdempotencyEntry(idempotencyKey, resp);
       return resp;
     }
 
@@ -798,13 +785,13 @@ export class EvaluationCoordinator {
         preflight,
         serverValidated: true,
       };
-      this.historyByProject.set(projectId, [...(this.historyByProject.get(projectId) ?? []), attempt]);
+      this.appendProjectHistory(projectId, attempt);
       const resp: ServerEvaluateResponse = {
         attempt,
         deduplicated: false,
         retriesRemaining,
       };
-      this.idempotencyMap.set(idempotencyKey, resp);
+      this.setIdempotencyEntry(idempotencyKey, resp);
       return resp;
     }
 
@@ -935,8 +922,7 @@ export class EvaluationCoordinator {
       serverValidated: true,
     };
 
-    const currentHistory = this.historyByProject.get(projectId) ?? [];
-    this.historyByProject.set(projectId, [...currentHistory, attempt]);
+    this.appendProjectHistory(projectId, attempt);
 
     const response: ServerEvaluateResponse = {
       attempt,
@@ -948,7 +934,7 @@ export class EvaluationCoordinator {
       resumeBullet: attempt.evaluationStatus === 'completed' ? runnerOut.resumeBullet : undefined,
     };
 
-    this.idempotencyMap.set(idempotencyKey, response);
+    this.setIdempotencyEntry(idempotencyKey, response);
     return response;
   }
 }

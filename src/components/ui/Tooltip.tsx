@@ -24,9 +24,9 @@ export const Tooltip: React.FC<TooltipProps> = ({
       <button
         type="button"
         aria-label={label}
-        className="inline-flex items-center justify-center text-slate-400 hover:text-violet-600 dark:text-slate-400 dark:hover:text-violet-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded-sm"
+        className="inline-flex items-center justify-center text-slate-600 hover:text-violet-700 dark:text-slate-400 dark:hover:text-violet-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded-sm"
       >
-        <HelpCircle className="w-3.5 h-3.5" />
+        <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
       </button>
       <span
         role="tooltip"
