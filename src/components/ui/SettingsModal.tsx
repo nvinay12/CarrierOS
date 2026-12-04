@@ -9,6 +9,7 @@ interface SettingsModalProps {
   theme: ThemeMode;
   onboardingDismissed?: boolean;
   onRestoreOnboarding?: () => void;
+  onStartOnboarding?: () => void;
   onClose: () => void;
   onToggleTheme: (next: ThemeMode) => void;
   onUpdateProfile: (profile: {
@@ -28,6 +29,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   theme,
   onboardingDismissed,
   onRestoreOnboarding,
+  onStartOnboarding,
   onClose,
   onToggleTheme,
   onUpdateProfile,
@@ -214,18 +216,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               Dark Navy
             </button>
           </div>
-          {onboardingDismissed && onRestoreOnboarding && (
-            <button
-              type="button"
-              onClick={() => {
-                onRestoreOnboarding();
-                onClose();
-              }}
-              className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline pt-1"
-            >
-              Show Quick Start checklist again
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-4 pt-1">
+            {onboardingDismissed && onRestoreOnboarding && (
+              <button
+                type="button"
+                onClick={() => {
+                  onRestoreOnboarding();
+                  onClose();
+                }}
+                className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline"
+              >
+                Show Quick Start checklist again
+              </button>
+            )}
+            {onStartOnboarding && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onStartOnboarding();
+                }}
+                className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline"
+              >
+                {graph.isSampleData ? 'Switch to my workspace (Setup)' : 'Run 4-step setup wizard'}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Student Profile Form */}

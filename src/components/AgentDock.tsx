@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Trash2,
   X,
+  Database,
 } from 'lucide-react';
 import type { ChatMessage, ModuleId } from '../types/careeros';
 import { FormattedAiText } from './ui/FormattedAiText';
@@ -18,12 +19,13 @@ import { Tooltip } from './ui/Tooltip';
 import { safeJsonDownload } from '../utils/storage';
 
 interface AgentDockProps {
+  isOpen: boolean;
+  activeModule?: ModuleId;
   messages: ChatMessage[];
   chatInput: string;
   isThinking: boolean;
-  mobileOpen: boolean;
   inputRef?: React.RefObject<HTMLInputElement | null>;
-  onCloseMobile: () => void;
+  onClose: () => void;
   onChatInputChange: (val: string) => void;
   onSendMessage: (
     overrideText?: string,
@@ -35,20 +37,53 @@ interface AgentDockProps {
   onNotify?: (title: string, tone?: 'success' | 'warning' | 'error' | 'info') => void;
 }
 
-const QUICK_PROMPTS = [
-  'What should I build next?',
-  'Audit my resume readiness',
-  'Am I ready for Razorpay?',
-  'Prioritize my top 2 gaps this week',
-];
+type PromptCategory = 'Learn' | 'Build' | 'Resume' | 'Interview' | 'Jobs';
+
+const PROMPT_GROUPS: Record<PromptCategory, string[]> = {
+  Learn: [
+    'What should I learn first this week?',
+    'Prioritize my top 2 skill gaps',
+    'How much does passing Redis lift my readiness?',
+  ],
+  Build: [
+    'What should I build next?',
+    'Which verified project lifts my match most?',
+    'What evidence makes my GitHub repo verified?',
+  ],
+  Resume: [
+    'Audit my resume readiness',
+    'What is missing from my Pro Identity profile?',
+    'How can I tighten my project bullet?',
+  ],
+  Interview: [
+    'Give me a systems mock interview question',
+    'What edge cases will backend interviewers test?',
+    'How should I explain my project architecture?',
+  ],
+  Jobs: [
+    'Which tracked internship fits me best?',
+    'Am I ready for Razorpay?',
+    'Help me draft a concise recruiter note',
+  ],
+};
+
+const CATEGORIES: PromptCategory[] = ['Learn', 'Build', 'Resume', 'Interview', 'Jobs'];
+
+function defaultCategoryForModule(mod?: ModuleId): PromptCategory {
+  if (mod === 'build') return 'Build';
+  if (mod === 'identity') return 'Resume';
+  if (mod === 'jobs' || mod === 'opportunities') return 'Jobs';
+  return 'Learn';
+}
 
 export const AgentDock: React.FC<AgentDockProps> = ({
+  isOpen,
+  activeModule,
   messages,
   chatInput,
   isThinking,
-  mobileOpen,
   inputRef,
-  onCloseMobile,
+  onClose,
   onChatInputChange,
   onSendMessage,
   onRegenerateLast,
@@ -58,6 +93,13 @@ export const AgentDock: React.FC<AgentDockProps> = ({
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [promptCategory, setPromptCategory] = useState<PromptCategory>(() =>
+    defaultCategoryForModule(activeModule)
+  );
+
+  useEffect(() => {
+    setPromptCategory(defaultCategoryForModule(activeModule));
+  }, [activeModule]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -66,11 +108,11 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   }, [messages, isThinking]);
 
   useEffect(() => {
-    if (mobileOpen) {
+    if (isOpen) {
       const timer = setTimeout(() => inputRef?.current?.focus(), 120);
       return () => clearTimeout(timer);
     }
-  }, [mobileOpen, inputRef]);
+  }, [isOpen, inputRef]);
 
   const handleCopyMessage = async (id: string, content: string) => {
     try {
@@ -87,8 +129,11 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     const md = messages
       .map((m) => {
         const speaker = m.role === 'user' ? 'Student' : 'CareerOS AI Agent';
-        const citations = m.citations?.length ? `\n_Sources: ${m.citations.join(', ')}_` : '';
-        return `### ${speaker}\n\n${m.content}${citations}`;
+        const citations = m.citations?.length ? `\n_Signals: ${m.citations.join(', ')}_` : '';
+        const sources = m.dataSources?.length
+          ? `\n_Data sources used: ${m.dataSources.join(' | ')}_`
+          : '';
+        return `### ${speaker}\n\n${m.content}${citations}${sources}`;
       })
       .join('\n\n---\n\n');
 
@@ -111,20 +156,23 @@ export const AgentDock: React.FC<AgentDockProps> = ({
 
   return (
     <>
-      {/* Mobile / Tablet Backdrop */}
-      {mobileOpen && (
+      {isOpen && (
         <div
-          className="fixed inset-0 z-40 bg-[#040711]/75 backdrop-blur-[1px] lg:hidden no-print"
-          onClick={onCloseMobile}
+          className="fixed inset-0 z-40 bg-[#040711]/65 backdrop-blur-[1px] no-print"
+          onClick={onClose}
           aria-hidden="true"
         />
       )}
 
       <aside
+        role="dialog"
+        aria-modal={isOpen ? 'true' : undefined}
         aria-label="AI Career Agent"
         className={`${
-          mobileOpen ? 'translate-x-0 visible' : 'translate-x-full invisible lg:visible lg:translate-x-0'
-        } fixed inset-y-0 right-0 z-50 w-full max-w-md lg:max-w-none lg:static lg:w-80 xl:w-96 border-l border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0B1120] flex flex-col h-full lg:h-screen lg:sticky lg:top-0 shrink-0 transition-all duration-200 ease-out no-print`}
+          isOpen
+            ? 'translate-x-0 visible pointer-events-auto'
+            : 'translate-x-full invisible pointer-events-none'
+        } fixed inset-y-0 right-0 z-50 w-full max-w-md border-l border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0B1120] shadow-2xl flex flex-col h-full shrink-0 transition-all duration-200 ease-out no-print`}
       >
         {/* Agent Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-2">
@@ -144,7 +192,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                 />
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                Live Career Graph · History saved
+                Grounded in your live Career Graph
               </p>
             </div>
           </div>
@@ -171,9 +219,10 @@ export const AgentDock: React.FC<AgentDockProps> = ({
             </button>
             <button
               type="button"
-              onClick={onCloseMobile}
+              onClick={onClose}
               aria-label="Close AI Career Agent"
-              className="lg:hidden p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+              title="Close drawer (Esc)"
+              className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
             >
               <X className="w-4 h-4" />
             </button>
@@ -209,14 +258,29 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                   <FormattedAiText text={m.content} />
                 )}
 
-                {/* Citations / Referenced Career Graph Signals */}
-                {m.citations && m.citations.length > 0 && (
-                  <p className="mt-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
-                    <span className="font-medium text-slate-700 dark:text-slate-300">
-                      Graph signals:
-                    </span>{' '}
-                    {m.citations.join(' · ')}
-                  </p>
+                {/* Citations & Explicit Data Sources */}
+                {m.role === 'agent' && !m.isError && ((m.citations && m.citations.length > 0) || (m.dataSources && m.dataSources.length > 0)) && (
+                  <div className="mt-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    {m.citations && m.citations.length > 0 && (
+                      <p>
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          Graph signals:
+                        </span>{' '}
+                        {m.citations.join(' · ')}
+                      </p>
+                    )}
+                    {m.dataSources && m.dataSources.length > 0 && (
+                      <p className="flex items-start gap-1.5 leading-snug">
+                        <Database className="w-3 h-3 shrink-0 mt-0.5 text-violet-600 dark:text-violet-400" />
+                        <span>
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            Data sources used:
+                          </span>{' '}
+                          {m.dataSources.join(' · ')}
+                        </span>
+                      </p>
+                    )}
+                  </div>
                 )}
 
                 {/* Action Link + Message Controls */}
@@ -228,7 +292,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                           type="button"
                           onClick={() => {
                             onNavigate(m.actionModule!);
-                            onCloseMobile();
+                            onClose();
                           }}
                           className="inline-flex items-center gap-1 text-xs font-semibold text-violet-700 dark:text-violet-400 hover:text-violet-900 dark:hover:text-violet-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded"
                         >
@@ -302,16 +366,36 @@ export const AgentDock: React.FC<AgentDockProps> = ({
           )}
         </div>
 
-        {/* Suggested Prompts + Input Composer */}
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 space-y-3 bg-slate-50/70 dark:bg-[#080D1A]">
+        {/* Grouped Suggested Prompts + Input Composer */}
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 space-y-2.5 bg-slate-50/70 dark:bg-[#080D1A]">
+          <div className="flex items-center justify-between gap-1 border-b border-slate-200 dark:border-slate-800 pb-2 overflow-x-auto">
+            {CATEGORIES.map((category) => {
+              const active = promptCategory === category;
+              return (
+                <button
+                  key={category}
+                  type="button"
+                  onClick={() => setPromptCategory(category)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
+                    active
+                      ? 'bg-violet-600 text-white'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {category}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="flex flex-wrap gap-1.5">
-            {QUICK_PROMPTS.map((prompt) => (
+            {PROMPT_GROUPS[promptCategory].map((prompt) => (
               <button
                 key={prompt}
                 type="button"
                 disabled={isThinking}
                 onClick={() => onSendMessage(prompt)}
-                className="text-[11px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11182B] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                className="text-[11px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11182B] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors text-left disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
               >
                 {prompt}
               </button>
@@ -323,14 +407,14 @@ export const AgentDock: React.FC<AgentDockProps> = ({
               e.preventDefault();
               onSendMessage();
             }}
-            className="flex items-center gap-2"
+            className="flex items-center gap-2 pt-0.5"
           >
             <input
               ref={inputRef}
               type="text"
               value={chatInput}
               onChange={(e) => onChatInputChange(e.target.value)}
-              placeholder="Ask Career Agent (Ctrl+K)..."
+              placeholder={`Ask about ${promptCategory.toLowerCase()} (Ctrl+K)...`}
               aria-label="Ask your Career Agent"
               maxLength={2000}
               className="flex-1 min-h-[40px] px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1426] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-violet-500"

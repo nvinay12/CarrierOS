@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, Lock, ArrowRight, CircleDot } from 'lucide-react';
 import type { CareerGraph, ModuleId } from '../types/careeros';
-import { Tooltip } from './ui/Tooltip';
+import { ScoreExplainerPopover } from './ui/ScoreExplainerPopover';
 
 interface RoadmapModuleProps {
   graph: CareerGraph;
@@ -51,7 +51,7 @@ export const RoadmapModule: React.FC<RoadmapModuleProps> = ({ graph, onNavigate 
           </h2>
           <p className="text-sm text-slate-600 dark:text-slate-300 max-w-2xl leading-relaxed">
             Interactive dependency graph calibrated for {graph.northStarRole}. Milestones unlock
-            automatically as you verify skills past the 65% threshold in Learn and Build.
+            when prerequisite skills reach 65%+ through learning and verified project work.
           </p>
         </div>
 
@@ -79,9 +79,11 @@ export const RoadmapModule: React.FC<RoadmapModuleProps> = ({ graph, onNavigate 
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Dependency Skill Graph
             </h3>
-            <Tooltip
-              content="Milestones flow left-to-right from foundations to advanced AI systems. Click any node to inspect required skill scores."
-              label="About Dependency Skill Graph"
+            <ScoreExplainerPopover
+              compact
+              title="How Milestones Unlock"
+              summary="Each milestone requires every prerequisite skill to reach 65%+ and upstream phases to be completed."
+              improvementNote="Concept quizzes alone lift skills partway (~45–60%). Verifying a related Build project confirms applied mastery and unlocks the milestone."
             />
           </div>
 

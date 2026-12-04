@@ -13,6 +13,7 @@ export const CHAT_STORAGE_KEY = 'careeros-chat-v1';
 export const INTERVIEW_STORAGE_KEY = 'careeros-interviews-v1';
 export const THEME_STORAGE_KEY = 'careeros-theme-v1';
 export const ONBOARDING_STORAGE_KEY = 'careeros-onboarding-dismissed-v1';
+export const ONBOARDING_COMPLETED_KEY = 'careeros-onboarding-completed-v1';
 export const FEEDBACK_STORAGE_KEY = 'careeros-feedback-v1';
 export const ACTIVE_MODULE_STORAGE_KEY = 'careeros-active-module-v1';
 
@@ -31,10 +32,11 @@ export const INITIAL_MESSAGES: ChatMessage[] = [
     id: 'msg-welcome',
     role: 'agent',
     content:
-      'Your **Student Career Graph** is active.\n\n- Pass a concept check in **3. Learn** to boost Redis or RAG proficiency.\n- Verify a repository in **4. Build** to inject metrics-ready bullets into your ATS resume.\n- Practice role interviews in **7. Jobs** grounded in your live verified stack.',
+      'Your **CareerOS Coach** is connected to your live Career Graph.\n\n- Complete a module in **Learn** to build Concept Knowledge.\n- Verify a project in **Build** to turn concepts into Verified Experience and approved resume bullets.\n- Prepare for target roles in **Jobs** with transparent skill-match explanations and mock interviews.',
     actionLabel: 'Inspect My Roadmap',
     actionModule: 'roadmap',
     citations: ['Discover', 'Learn', 'Build'],
+    dataSources: ['Target Role', 'Live Skill Vector', 'Roadmap Milestones', 'Project Proofs'],
   },
 ];
 
@@ -106,16 +108,59 @@ export function isValidCareerGraph(candidate: unknown): candidate is CareerGraph
 
 export function sanitizeImportedGraph(parsed: CareerGraph): CareerGraph {
   const base = cloneInitialGraph();
+  const baseLearnMap = Object.fromEntries(base.learningModules.map((m) => [m.id, m]));
+  const baseJobMap = Object.fromEntries(base.jobs.map((j) => [j.id, j]));
+  const baseOppMap = Object.fromEntries(base.opportunities.map((o) => [o.id, o]));
+
   return {
     ...base,
     ...parsed,
+    version: typeof parsed.version === 'number' && Number.isInteger(parsed.version) && parsed.version >= 1 ? parsed.version : 1,
     portfolioUrl: sanitizeSafeHttpUrl(parsed.portfolioUrl),
+    linkedinUrl: sanitizeSafeHttpUrl(parsed.linkedinUrl),
+    skills: parsed.skills.map((s) => ({
+      ...s,
+      level: Math.max(0, Math.min(100, Math.round(s.level))),
+      bestVerifiedScore:
+        typeof s.bestVerifiedScore === 'number' && Number.isFinite(s.bestVerifiedScore)
+          ? Math.max(0, Math.min(100, Math.round(s.bestVerifiedScore)))
+          : s.verified && typeof s.verifiedScore === 'number' && Number.isFinite(s.verifiedScore)
+            ? s.verifiedScore
+            : undefined,
+    })),
+    learningModules: parsed.learningModules.map((m) => ({
+      ...(baseLearnMap[m.id] ?? {}),
+      ...m,
+    })),
     projects: parsed.projects.map((p) => ({
       ...p,
       repoUrl: sanitizeSafeHttpUrl(p.repoUrl),
     })),
+    opportunities: parsed.opportunities.map((o) => ({
+      ...(baseOppMap[o.id] ?? {}),
+      ...o,
+      applicationUrl: sanitizeSafeHttpUrl(o.applicationUrl ?? baseOppMap[o.id]?.applicationUrl),
+    })),
+    jobs: parsed.jobs.map((j) => ({
+      ...(baseJobMap[j.id] ?? {}),
+      ...j,
+      applicationUrl: sanitizeSafeHttpUrl(j.applicationUrl ?? baseJobMap[j.id]?.applicationUrl),
+    })),
+    evaluationHistory: Array.isArray(parsed.evaluationHistory) ? parsed.evaluationHistory : [],
+    latestEvaluationSequenceByProject:
+      parsed.latestEvaluationSequenceByProject && typeof parsed.latestEvaluationSequenceByProject === 'object'
+        ? parsed.latestEvaluationSequenceByProject
+        : {},
     events: Array.isArray(parsed.events) ? parsed.events : base.events,
   };
+}
+
+export function hasSavedCareerGraph(): boolean {
+  try {
+    return Boolean(localStorage.getItem(GRAPH_STORAGE_KEY));
+  } catch {
+    return false;
+  }
 }
 
 export function loadInitialGraph(): CareerGraph {
@@ -131,6 +176,23 @@ export function loadInitialGraph(): CareerGraph {
     // Fall back safely
   }
   return cloneInitialGraph();
+}
+
+export function loadOnboardingCompleted(): boolean {
+  try {
+    const completedFlag = localStorage.getItem(ONBOARDING_COMPLETED_KEY);
+    if (completedFlag === 'true') return true;
+    if (completedFlag === 'false') return false;
+    // Existing returning users who already have a saved graph should not be trapped if they previously edited it
+    const saved = localStorage.getItem(GRAPH_STORAGE_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved) as Partial<CareerGraph>;
+      if (parsed && parsed.isSampleData === false) return true;
+    }
+  } catch {
+    // Default false for new visitors
+  }
+  return false;
 }
 
 export function loadChatMessages(): ChatMessage[] {

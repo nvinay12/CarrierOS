@@ -12,7 +12,6 @@ import {
   Trophy,
   UserCheck,
   Briefcase,
-  RotateCcw,
   Menu,
   X,
   Sun,
@@ -20,9 +19,7 @@ import {
   Settings,
   HelpCircle,
   Bot,
-  CheckCircle2,
-  Circle,
-  ChevronRight,
+  ArrowRight,
 } from 'lucide-react';
 import type {
   CareerGraph,
@@ -30,11 +27,14 @@ import type {
   FeedbackSubmission,
   InterviewRecord,
   JobRole,
+  LearningStatus,
   ModuleId,
+  Opportunity,
   ProjectProof,
   SkillNode,
   ThemeMode,
 } from './types/careeros';
+import type { ServerEvaluateResponse } from './server/evaluatorService';
 import { DiscoverModule } from './components/DiscoverModule';
 import { RoadmapModule } from './components/RoadmapModule';
 import { LearnModule } from './components/LearnModule';
@@ -43,11 +43,17 @@ import { OpportunitiesModule } from './components/OpportunitiesModule';
 import { IdentityModule } from './components/IdentityModule';
 import { JobsModule } from './components/JobsModule';
 import { AgentDock } from './components/AgentDock';
+import { OnboardingFlow } from './components/OnboardingFlow';
 import { ConfirmDialog } from './components/ui/ConfirmDialog';
 import { ToastBanner, type ToastItem } from './components/ui/ToastBanner';
 import { SettingsModal } from './components/ui/SettingsModal';
 import { HelpModal } from './components/ui/HelpModal';
 import { fetchWithTimeout, parseApiJson } from './utils/api';
+import { previewLearnSkillImpact } from './utils/scoring';
+import {
+  applyEvaluationResultToGraph,
+  isValidNumericScore,
+} from './utils/evaluationEngine';
 import {
   ACTIVE_MODULE_STORAGE_KEY,
   CHAT_STORAGE_KEY,
@@ -55,14 +61,17 @@ import {
   GRAPH_STORAGE_KEY,
   INITIAL_MESSAGES,
   INTERVIEW_STORAGE_KEY,
+  ONBOARDING_COMPLETED_KEY,
   ONBOARDING_STORAGE_KEY,
   THEME_STORAGE_KEY,
   cloneInitialGraph,
+  hasSavedCareerGraph,
   loadActiveModule,
   loadChatMessages,
   loadFeedbackHistory,
   loadInitialGraph,
   loadInterviewHistory,
+  loadOnboardingCompleted,
   loadOnboardingDismissed,
   loadThemePreference,
 } from './utils/storage';
@@ -96,11 +105,59 @@ const MOBILE_BOTTOM_NAV_ITEMS: {
   { id: 'identity', shortLabel: 'Profile', icon: <UserCheck className="w-4 h-4" /> },
 ];
 
+function evaluateRoadmapStatuses(updated: CareerGraph): CareerGraph {
+  const skillMap = Object.fromEntries(updated.skills.map((s) => [s.id, s.level]));
+
+  const ownMetMap = Object.fromEntries(
+    updated.roadmap.map((step) => [
+      step.id,
+      step.requiredSkillIds.every((id) => (skillMap[id] ?? 0) >= 65),
+    ])
+  );
+
+  const resolvedStatus: Record<string, 'completed' | 'active' | 'locked'> = {};
+  const resolveStep = (
+    stepId: string,
+    visiting = new Set<string>()
+  ): 'completed' | 'active' | 'locked' => {
+    if (resolvedStatus[stepId]) return resolvedStatus[stepId];
+    const step = updated.roadmap.find((r) => r.id === stepId);
+    if (!step) return 'locked';
+    if (visiting.has(stepId)) return 'locked';
+    visiting.add(stepId);
+
+    const depsMet = step.dependsOnIds.every(
+      (depId) => resolveStep(depId, visiting) === 'completed'
+    );
+
+    let status: 'completed' | 'active' | 'locked';
+    if (!depsMet) {
+      status = 'locked';
+    } else if (ownMetMap[step.id]) {
+      status = 'completed';
+    } else {
+      status = 'active';
+    }
+
+    resolvedStatus[stepId] = status;
+    return status;
+  };
+
+  return {
+    ...updated,
+    roadmap: updated.roadmap.map((step) => ({
+      ...step,
+      status: resolveStep(step.id),
+    })),
+  };
+}
+
 export default function App() {
   const [graph, setGraph] = useState<CareerGraph>(loadInitialGraph);
+  const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(loadOnboardingCompleted);
   const [activeModule, setActiveModule] = useState<ModuleId>(loadActiveModule);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [mobileAgentOpen, setMobileAgentOpen] = useState(false);
+  const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
 
   const [theme, setTheme] = useState<ThemeMode>(loadThemePreference);
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(loadOnboardingDismissed);
@@ -126,7 +183,6 @@ export default function App() {
 
   const agentInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Persist active navigation module across browser refreshes
   useEffect(() => {
     try {
       localStorage.setItem(ACTIVE_MODULE_STORAGE_KEY, activeModule);
@@ -135,7 +191,6 @@ export default function App() {
     }
   }, [activeModule]);
 
-  // Sync dark mode class on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -150,7 +205,6 @@ export default function App() {
     }
   }, [theme]);
 
-  // Persist Career Graph, chat messages, interviews, onboarding & feedback
   useEffect(() => {
     try {
       localStorage.setItem(GRAPH_STORAGE_KEY, JSON.stringify(graph));
@@ -158,6 +212,14 @@ export default function App() {
       // Ignore quota errors
     }
   }, [graph]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ONBOARDING_COMPLETED_KEY, String(onboardingCompleted));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [onboardingCompleted]);
 
   useEffect(() => {
     try {
@@ -206,7 +268,7 @@ export default function App() {
     []
   );
 
-  // Keyboard shortcuts (safe when typing in inputs/textareas)
+  // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -219,18 +281,18 @@ export default function App() {
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setMobileAgentOpen(true);
-        setTimeout(() => agentInputRef.current?.focus(), 60);
+        setAgentDrawerOpen(true);
+        setTimeout(() => agentInputRef.current?.focus(), 80);
         return;
       }
 
       if (e.key === 'Escape') {
-        setMobileAgentOpen(false);
+        setAgentDrawerOpen(false);
         setMobileNavOpen(false);
         return;
       }
 
-      if (isTyping) return;
+      if (isTyping || !onboardingCompleted) return;
 
       if (e.altKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
@@ -248,7 +310,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [onboardingCompleted]);
 
   const syncGraphWithEvent = useCallback(
     (
@@ -257,50 +319,9 @@ export default function App() {
       eventMessage: string
     ) => {
       setGraph((prev) => {
-        const updated = updater(prev);
-        const skillMap = Object.fromEntries(updated.skills.map((s) => [s.id, s.level]));
-
-        // Two-pass dependency evaluation: prerequisites must complete before downstream steps unlock
-        const ownMetMap = Object.fromEntries(
-          updated.roadmap.map((step) => [
-            step.id,
-            step.requiredSkillIds.every((id) => (skillMap[id] ?? 0) >= 65),
-          ])
-        );
-
-        const resolvedStatus: Record<string, 'completed' | 'active' | 'locked'> = {};
-        const resolveStep = (stepId: string, visiting = new Set<string>()): 'completed' | 'active' | 'locked' => {
-          if (resolvedStatus[stepId]) return resolvedStatus[stepId];
-          const step = updated.roadmap.find((r) => r.id === stepId);
-          if (!step) return 'locked';
-          if (visiting.has(stepId)) return 'locked';
-          visiting.add(stepId);
-
-          const depsMet = step.dependsOnIds.every(
-            (depId) => resolveStep(depId, visiting) === 'completed'
-          );
-
-          let status: 'completed' | 'active' | 'locked';
-          if (!depsMet) {
-            status = 'locked';
-          } else if (ownMetMap[step.id]) {
-            status = 'completed';
-          } else {
-            status = 'active';
-          }
-
-          resolvedStatus[stepId] = status;
-          return status;
-        };
-
-        const updatedRoadmap = updated.roadmap.map((step) => ({
-          ...step,
-          status: resolveStep(step.id),
-        }));
-
+        const evaluated = evaluateRoadmapStatuses(updater(prev));
         return {
-          ...updated,
-          roadmap: updatedRoadmap,
+          ...evaluated,
           events: [
             {
               id: `evt-${Date.now()}`,
@@ -311,7 +332,7 @@ export default function App() {
               sourceModule,
               message: eventMessage,
             },
-            ...updated.events.slice(0, 11),
+            ...evaluated.events.slice(0, 11),
           ],
         };
       });
@@ -336,7 +357,8 @@ export default function App() {
         : graph.skills;
 
     const pool = targetSkills.length > 0 ? targetSkills : graph.skills;
-    const avg = pool.reduce((sum, s) => sum + s.level, 0) / Math.max(1, pool.length);
+    if (pool.length === 0) return 0;
+    const avg = pool.reduce((sum, s) => sum + s.level, 0) / pool.length;
     return Math.round(avg);
   }, [graph.skills, activeSimulation]);
 
@@ -352,65 +374,51 @@ export default function App() {
     [graph.skills]
   );
 
-  // Onboarding checklist status derived from live graph (prioritized 4-step journey)
-  const onboardingSteps = useMemo(() => {
-    const hasCustomizedProfile = !graph.isSampleData;
-    const hasSelectedNorthStar =
-      graph.northStarRole !== 'AI Backend Engineer' ||
-      graph.events.some(
-        (e) => e.sourceModule === '1. Discover' && e.message.includes('calibrated')
-      );
-    const hasLearnedOrBuilt =
-      graph.learningModules.some((m) => m.completed) ||
-      graph.projects.some((p) => p.verified);
-    const hasAppliedOrInterviewed =
-      graph.jobs.some((j) => j.applied) || Object.keys(interviewHistory).length > 0;
+  // Onboarding flows
+  const handleCompleteOnboardingPersonal = (personalGraph: CareerGraph) => {
+    const evaluated = evaluateRoadmapStatuses(personalGraph);
+    setGraph(evaluated);
+    setMessages(INITIAL_MESSAGES);
+    setInterviewHistory({});
+    setActiveModule('discover');
+    setOnboardingCompleted(true);
+    pushToast({
+      tone: 'success',
+      title: `Workspace created for ${personalGraph.studentName}`,
+      description: `Calibrated to ${personalGraph.northStarRole}.`,
+    });
+  };
 
-    return [
-      {
-        id: 'profile',
-        stepNum: 1,
-        label: 'Personalize your profile',
-        done: hasCustomizedProfile,
-        action: 'settings' as const,
-      },
-      {
-        id: 'north-star',
-        stepNum: 2,
-        label: 'Select target role',
-        done: hasSelectedNorthStar || hasCustomizedProfile,
-        action: 'discover' as ModuleId,
-      },
-      {
-        id: 'learn-build',
-        stepNum: 3,
-        label: 'Pass concept quiz or verify repo',
-        done: hasLearnedOrBuilt,
-        action: (graph.learningModules.some((m) => m.completed) ? 'build' : 'learn') as ModuleId,
-      },
-      {
-        id: 'jobs',
-        stepNum: 4,
-        label: 'Practice mock interview or apply',
-        done: hasAppliedOrInterviewed,
-        action: 'jobs' as ModuleId,
-      },
-    ];
-  }, [graph, interviewHistory]);
+  const handleUseSampleWorkspace = () => {
+    if (!hasSavedCareerGraph() || !graph.isSampleData) {
+      setGraph(cloneInitialGraph());
+    }
+    setActiveModule('discover');
+    setOnboardingCompleted(true);
+    pushToast({
+      tone: 'info',
+      title: 'Exploring Sample Workspace',
+      description: 'You can switch to your personal workspace anytime.',
+    });
+  };
 
-  const onboardingCompletedCount = onboardingSteps.filter((s) => s.done).length;
+  const handleStartPersonalSetup = () => {
+    setSettingsOpen(false);
+    setMobileNavOpen(false);
+    setOnboardingCompleted(false);
+  };
 
   const handleSelectNorthStar = (role: string) => {
     if (role === graph.northStarRole) return;
     syncGraphWithEvent(
       (prev) => ({ ...prev, northStarRole: role }),
       '1. Discover',
-      `North Star calibrated to ${role}. Roadmap priorities and placement fit updated.`
+      `Target role calibrated to ${role}. Roadmap priorities and job fit updated.`
     );
     pushToast({
       tone: 'success',
-      title: `North Star set to ${role}`,
-      description: 'Roadmap priorities and job fit scores recalibrated.',
+      title: `Target role set to ${role}`,
+      description: 'Roadmap priorities and job match scores recalibrated.',
     });
   };
 
@@ -418,24 +426,43 @@ export default function App() {
     syncGraphWithEvent(
       (prev) => ({
         ...prev,
-        isSampleData: false,
         skills: [...prev.skills, skill],
       }),
       '1. Discover',
-      `Added custom skill "${skill.name}" (${skill.level}%) to Live Skill Vector.`
+      `Added skill "${skill.name}" (${skill.level}%) to Live Skill Vector.`
     );
     pushToast({
       tone: 'success',
       title: `Added ${skill.name}`,
-      description: `Skill vector updated at ${skill.level}% proficiency.`,
+      description: `Skill vector updated at ${skill.level}%.`,
     });
   };
 
   const handleUpdateSkill = (skillId: string, updates: Partial<SkillNode>) => {
+    if (updates.level !== undefined && !isValidNumericScore(updates.level)) {
+      pushToast({
+        tone: 'warning',
+        title: 'Invalid skill score ignored',
+        description: 'Score updates must be valid numbers between 0 and 100.',
+      });
+      return;
+    }
+
     syncGraphWithEvent(
       (prev) => ({
         ...prev,
-        skills: prev.skills.map((s) => (s.id === skillId ? { ...s, ...updates } : s)),
+        version: (prev.version ?? 1) + 1,
+        skills: prev.skills.map((s) => {
+          if (s.id !== skillId) return s;
+          const nextLevel =
+            updates.level !== undefined ? Math.round(updates.level) : s.level;
+          return {
+            ...s,
+            ...updates,
+            level: nextLevel,
+            bestVerifiedScore: s.bestVerifiedScore,
+          };
+        }),
       }),
       '1. Discover',
       `Updated skill calibration in Live Skill Vector.`
@@ -446,21 +473,13 @@ export default function App() {
   const handleDeleteSkill = (skillId: string) => {
     const target = graph.skills.find((s) => s.id === skillId);
     if (!target) return;
-    if (graph.skills.length <= 2) {
-      pushToast({
-        tone: 'warning',
-        title: 'Minimum 2 skills required',
-        description: 'Keep at least two skills in your Career Graph.',
-      });
-      return;
-    }
 
     const snapshot = graph;
     setConfirmState({
       open: true,
       title: `Remove "${target.name}"?`,
       description:
-        'Removing this skill will recalculate your roadmap thresholds and job match percentages.',
+        'Removing this skill recalculates your role readiness, roadmap steps, and job match percentages.',
       confirmLabel: 'Remove Skill',
       destructive: true,
       onConfirm: () => {
@@ -487,20 +506,39 @@ export default function App() {
     const mod = graph.learningModules.find((m) => m.id === moduleId);
     if (!mod || mod.completed) return;
 
+    const targetSkill = graph.skills.find((s) => s.id === mod.targetSkillId);
+    const impact = previewLearnSkillImpact(targetSkill, mod);
+    const hasVerifiedProject = graph.projects.some(
+      (p) => p.verified && p.skillIds.includes(mod.targetSkillId)
+    );
+    const nextStatus: LearningStatus = hasVerifiedProject ? 'Verified' : 'Passed';
+
     syncGraphWithEvent(
       (prev) => ({
         ...prev,
         learningModules: prev.learningModules.map((m) =>
-          m.id === moduleId ? { ...m, completed: true } : m
+          m.id === moduleId
+            ? {
+                ...m,
+                completed: true,
+                status: nextStatus,
+                lastAttemptCorrect: true,
+                lastAttemptAt: new Date().toISOString(),
+              }
+            : m
         ),
-        skills: prev.skills.map((s) =>
-          s.id === mod.targetSkillId
-            ? { ...s, level: Math.min(100, s.level + mod.skillBoost), verified: true }
-            : s
-        ),
+        skills: prev.skills.map((s) => {
+          if (s.id !== mod.targetSkillId) return s;
+          const prevConcept = s.conceptScore ?? Math.round(s.level * 0.65);
+          return {
+            ...s,
+            conceptScore: Math.min(100, Math.max(impact.after, prevConcept + mod.skillBoost)),
+            level: impact.after,
+          };
+        }),
       }),
       '3. Learn',
-      `Verified mastery in ${mod.title}. ${mod.targetSkillId.toUpperCase()} increased by +${mod.skillBoost}%.`
+      `Passed concept check in ${mod.title}. ${mod.targetSkillId.toUpperCase()} concept score lifted (${impact.before}% -> ${impact.after}%).`
     );
 
     setMessages((prev) => [
@@ -508,100 +546,133 @@ export default function App() {
       {
         id: `proactive-${Date.now()}`,
         role: 'agent',
-        content: `Verified **${mod.title}**.\n\n- **${mod.targetSkillId.toUpperCase()}** proficiency boosted by **+${mod.skillBoost}%**.\n- Roadmap milestones and internship match scores recalculated automatically.`,
-        citations: ['Learn', mod.targetSkillId.toUpperCase(), 'Jobs'],
-        actionLabel: 'Check Updated Job Match',
-        actionModule: 'jobs',
+        content: impact.needsProjectForMilestone
+          ? `Passed Concept Check: **${mod.title}**.\n\n- **${mod.targetSkillId.toUpperCase()}** lifted from **${impact.before}% → ${impact.after}%** (Concept Knowledge).\n- Verify a project in **Build** to cross **65%** and unlock full Verified Experience.`
+          : `Passed Concept Check: **${mod.title}**.\n\n- **${mod.targetSkillId.toUpperCase()}** updated to **${impact.after}%**.`,
+        citations: ['Learn', mod.targetSkillId.toUpperCase(), impact.needsProjectForMilestone ? 'Build' : 'Jobs'],
+        dataSources: ['Learning Modules', 'Live Skill Vector', 'Project Proofs'],
+        actionLabel: impact.needsProjectForMilestone ? 'Build & Verify Proof' : 'Check Updated Job Match',
+        actionModule: impact.needsProjectForMilestone ? 'build' : 'jobs',
       },
     ]);
 
     pushToast({
       tone: 'success',
-      title: `Mastery verified: ${mod.title}`,
-      description: `+${mod.skillBoost}% applied to ${mod.targetSkillId.toUpperCase()}.`,
+      title: `Concept check passed: ${mod.title}`,
+      description: `${mod.targetSkillId.toUpperCase()} moved ${impact.before}% → ${impact.after}%.`,
     });
   };
 
-  const handleVerifyProject = (
-    projectId: string,
-    repoUrl: string,
-    resumeBullet: string,
-    architectureReview: string
+  const handleUpdateLearnStatus = (
+    moduleId: string,
+    updates: {
+      status: LearningStatus;
+      lastAttemptCorrect?: boolean;
+      lastAttemptAt?: string;
+    }
   ) => {
-    const proj = graph.projects.find((p) => p.id === projectId);
-    if (!proj) return;
+    setGraph((prev) => ({
+      ...prev,
+      learningModules: prev.learningModules.map((m) =>
+        m.id === moduleId ? { ...m, ...updates } : m
+      ),
+    }));
+  };
 
-    const alreadyVerified = proj.verified;
-    syncGraphWithEvent(
-      (prev) => ({
-        ...prev,
-        projects: prev.projects.map((p) =>
-          p.id === projectId
+  const handleRecordEvaluationAttempt = (
+    result: ServerEvaluateResponse,
+    expectedGraphVersion: number
+  ) => {
+    const attempt = result.attempt;
+    const proj = graph.projects.find((p) => p.id === attempt.projectId);
+    const projTitle = proj?.title || attempt.projectId;
+
+    let appliedOutcome = false;
+
+    setGraph((prev) => {
+      const outcome = applyEvaluationResultToGraph(prev, attempt, {
+        expectedGraphVersion,
+        projectUpdate:
+          attempt.evaluationStatus === 'completed'
             ? {
-                ...p,
-                verified: true,
-                repoUrl,
-                resumeBullet,
-                architectureReview,
+                architectureReview: result.architectureReview,
+                verificationReport: result.report,
+                resumeBullet: result.resumeBullet,
+                repoUrl: attempt.repositoryUrl || undefined,
+                branchOrCommit: attempt.commitShaOrBranch,
               }
-            : p
-        ),
-        skills: alreadyVerified
-          ? prev.skills
-          : prev.skills.map((s) =>
-              proj.skillIds.includes(s.id)
-                ? { ...s, level: Math.min(100, s.level + 20), verified: true }
-                : s
-            ),
-      }),
-      '4. Build',
-      `${alreadyVerified ? 'Re-verified' : 'Verified'} ${proj.title}. Synced Proof-of-Work bullet to Pro Identity.`
-    );
+            : undefined,
+      });
 
-    if (!alreadyVerified) {
+      appliedOutcome = outcome.appliedScoreUpdate;
+      const evaluated = evaluateRoadmapStatuses(outcome.graph);
+      const eventMsg =
+        outcome.appliedScoreUpdate
+          ? `${projTitle} (${attempt.commitShaOrBranch}): ${attempt.userFriendlySummary}`
+          : `${projTitle} [${attempt.evaluationStatus}]: Score preserved at ${attempt.scoreBeforeEvaluation}%.`;
+
+      return {
+        ...evaluated,
+        events: [
+          {
+            id: `evt-${Date.now()}`,
+            timestamp: new Date().toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+            sourceModule: '4. Build',
+            message: eventMsg,
+          },
+          ...evaluated.events.slice(0, 11),
+        ],
+      };
+    });
+
+    if (attempt.evaluationStatus === 'completed' && appliedOutcome) {
       setMessages((prev) => [
         ...prev,
         {
           id: `proactive-${Date.now()}`,
           role: 'agent',
-          content: `Reviewed **${proj.title}**.\n\n- Verified linked skills (${proj.skillIds.join(', ')}).\n- Injected a metrics-backed bullet into your **Pro Identity** ATS resume.`,
+          content: `Completed validated evaluation for **${projTitle}** (\`${attempt.commitShaOrBranch}\`).\n\n- ${attempt.userFriendlySummary}\n- Drafted an updated resume bullet awaiting your review in **Build** or **Pro Identity**.`,
           citations: ['Build', 'Pro Identity'],
-          actionLabel: 'View Live ATS Resume',
+          dataSources: ['Evaluation History', 'Project Proofs', 'Live Skill Vector'],
+          actionLabel: 'Review Bullet in Identity',
           actionModule: 'identity',
         },
       ]);
-    }
 
-    pushToast({
-      tone: 'success',
-      title: `${proj.title} verified`,
-      description: 'Resume bullet synced to Block 6 (Pro Identity).',
-    });
+      pushToast({
+        tone: 'success',
+        title: attempt.userFriendlySummary,
+        description: `Commit ${attempt.commitShaOrBranch} verified.`,
+      });
+    } else {
+      pushToast({
+        tone: 'warning',
+        title: attempt.userFriendlySummary,
+        description: attempt.errorMessage || `Previous score of ${attempt.scoreBeforeEvaluation}% preserved.`,
+      });
+    }
   };
 
   const handleAddCustomProject = (project: ProjectProof) => {
     syncGraphWithEvent(
       (prev) => ({
         ...prev,
-        isSampleData: false,
         projects: [project, ...prev.projects],
       }),
       '4. Build',
-      `Added build spec "${project.title}" to Proof-of-Work queue.`
+      `Added project "${project.title}" to Build pipeline.`
     );
     pushToast({ tone: 'success', title: `Added project "${project.title}"` });
   };
 
   const handleUpdateProject = (projectId: string, updates: Partial<ProjectProof>) => {
-    syncGraphWithEvent(
-      (prev) => ({
-        ...prev,
-        projects: prev.projects.map((p) => (p.id === projectId ? { ...p, ...updates } : p)),
-      }),
-      '4. Build',
-      `Updated project specification.`
-    );
-    pushToast({ tone: 'success', title: 'Project details saved' });
+    setGraph((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? { ...p, ...updates } : p)),
+    }));
   };
 
   const handleDuplicateProject = (projectId: string) => {
@@ -612,8 +683,12 @@ export default function App() {
       id: `proj-copy-${Date.now()}`,
       title: `${src.title} (Copy)`,
       verified: false,
+      workflowStage: 'Idea',
       custom: true,
       architectureReview: undefined,
+      verificationReport: undefined,
+      bulletApproved: true,
+      isAiDraftBullet: false,
     };
     syncGraphWithEvent(
       (prev) => ({
@@ -657,92 +732,84 @@ export default function App() {
     });
   };
 
-  const handleToggleOpportunity = (oppId: string) => {
-    const opp = graph.opportunities.find((o) => o.id === oppId);
-    if (!opp) return;
-    const joining = !opp.joined;
+  const handleUpdateOpportunity = (
+    oppId: string,
+    updates: Partial<Opportunity>,
+    eventNote?: string
+  ) => {
+    if (eventNote) {
+      syncGraphWithEvent(
+        (prev) => ({
+          ...prev,
+          opportunities: prev.opportunities.map((o) =>
+            o.id === oppId ? { ...o, ...updates } : o
+          ),
+        }),
+        '5. Opportunities',
+        eventNote
+      );
+      pushToast({ tone: 'success', title: eventNote });
+    } else {
+      setGraph((prev) => ({
+        ...prev,
+        opportunities: prev.opportunities.map((o) =>
+          o.id === oppId ? { ...o, ...updates } : o
+        ),
+      }));
+    }
+  };
 
+  const handleAddOpportunity = (opp: Opportunity) => {
     syncGraphWithEvent(
       (prev) => ({
         ...prev,
-        opportunities: prev.opportunities.map((o) =>
-          o.id === oppId ? { ...o, joined: joining } : o
-        ),
+        opportunities: [opp, ...prev.opportunities],
       }),
       '5. Opportunities',
-      joining
-        ? `Registered for ${opp.title}. Peer team matching enabled.`
-        : `Withdrew registration from ${opp.title}.`
+      `Added custom listing "${opp.title}" (${opp.organizer}).`
     );
-    pushToast({
-      tone: joining ? 'success' : 'info',
-      title: joining ? `Registered for ${opp.title}` : `Withdrew from ${opp.title}`,
-    });
-  };
-
-  const handleUpdateOppNotes = (oppId: string, notes: string) => {
-    setGraph((prev) => ({
-      ...prev,
-      opportunities: prev.opportunities.map((o) => (o.id === oppId ? { ...o, notes } : o)),
-    }));
+    pushToast({ tone: 'success', title: `Added ${opp.title}` });
   };
 
   const handleUpdateIdentityOverrides = (updates: {
+    summaryOverride?: string;
     headlineOverride?: string;
     portfolioUrl?: string;
+    linkedinUrl?: string;
     outreachOverride?: string;
+    achievements?: string[];
   }) => {
     syncGraphWithEvent(
       (prev) => ({
         ...prev,
-        isSampleData: false,
         ...updates,
       }),
       '6. Identity',
-      'Updated Pro Identity headline, outreach draft, and portfolio links.'
+      'Updated Pro Identity summary, links, and portfolio details.'
     );
     pushToast({ tone: 'success', title: 'Pro Identity updated' });
   };
 
-  const handleApplyJob = (jobId: string) => {
-    const job = graph.jobs.find((j) => j.id === jobId);
-    if (!job || job.applied) return;
-
-    syncGraphWithEvent(
-      (prev) => ({
+  const handleUpdateJob = (
+    jobId: string,
+    updates: Partial<JobRole>,
+    eventNote?: string
+  ) => {
+    if (eventNote) {
+      syncGraphWithEvent(
+        (prev) => ({
+          ...prev,
+          jobs: prev.jobs.map((j) => (j.id === jobId ? { ...j, ...updates } : j)),
+        }),
+        '7. Jobs',
+        eventNote
+      );
+      pushToast({ tone: 'success', title: eventNote });
+    } else {
+      setGraph((prev) => ({
         ...prev,
-        jobs: prev.jobs.map((j) => (j.id === jobId ? { ...j, applied: true } : j)),
-      }),
-      '7. Jobs',
-      `Submitted tailored Career Ledger application to ${job.company} (${job.role}).`
-    );
-    pushToast({
-      tone: 'success',
-      title: `Applied to ${job.company}`,
-      description: `${job.role} logged in your Career Ledger.`,
-      undoLabel: 'Undo',
-      onUndo: () => handleWithdrawJob(jobId),
-    });
-  };
-
-  const handleWithdrawJob = (jobId: string) => {
-    const job = graph.jobs.find((j) => j.id === jobId);
-    setGraph((prev) => ({
-      ...prev,
-      jobs: prev.jobs.map((j) => (j.id === jobId ? { ...j, applied: false } : j)),
-    }));
-    if (job) {
-      pushToast({
-        tone: 'info',
-        title: `Withdrew application for ${job.company}`,
-        undoLabel: 'Undo',
-        onUndo: () => {
-          setGraph((prev) => ({
-            ...prev,
-            jobs: prev.jobs.map((j) => (j.id === jobId ? { ...j, applied: true } : j)),
-          }));
-        },
-      });
+        jobs: prev.jobs.map((j) => (j.id === jobId ? { ...j, ...updates } : j)),
+      }));
     }
   };
 
@@ -752,11 +819,24 @@ export default function App() {
     const nextSaved = !target.saved;
     setGraph((prev) => ({
       ...prev,
-      jobs: prev.jobs.map((j) => (j.id === jobId ? { ...j, saved: nextSaved } : j)),
+      jobs: prev.jobs.map((j) =>
+        j.id === jobId
+          ? {
+              ...j,
+              saved: nextSaved,
+              applicationStatus:
+                nextSaved && (!j.applicationStatus || j.applicationStatus === 'Not Started')
+                  ? 'Saved'
+                  : !nextSaved && j.applicationStatus === 'Saved'
+                    ? 'Not Started'
+                    : j.applicationStatus,
+            }
+          : j
+      ),
     }));
     pushToast({
       tone: 'info',
-      title: nextSaved ? `Bookmarked ${target.company}` : `Removed bookmark for ${target.company}`,
+      title: nextSaved ? `Saved ${target.company}` : `Removed bookmark for ${target.company}`,
     });
   };
 
@@ -764,16 +844,15 @@ export default function App() {
     syncGraphWithEvent(
       (prev) => ({
         ...prev,
-        isSampleData: false,
         jobs: [job, ...prev.jobs],
       }),
       '7. Jobs',
-      `Reverse-engineered ${job.company} (${job.role}) JD into Placement Tracker.`
+      `Added role listing "${job.company} — ${job.role}" to Tracker.`
     );
     pushToast({
       tone: 'success',
       title: `Added ${job.company} — ${job.role}`,
-      description: 'Match score and tailored mock interview question generated.',
+      description: 'Match breakdown and mock interview question ready.',
     });
   };
 
@@ -784,7 +863,7 @@ export default function App() {
     setConfirmState({
       open: true,
       title: `Remove "${target.company} — ${target.role}"?`,
-      description: 'This removes the role from your Placements tracker.',
+      description: 'This removes the role from your tracker.',
       confirmLabel: 'Remove Role',
       destructive: true,
       onConfirm: () => {
@@ -827,7 +906,7 @@ export default function App() {
 
     pushToast({
       tone: 'info',
-      title: 'Career Graph reset to sample profile',
+      title: 'Workspace reset to Sample Workspace',
       description: 'All edits cleared. You can undo right now to restore.',
       undoLabel: 'Undo Reset',
       onUndo: () => {
@@ -841,10 +920,10 @@ export default function App() {
   const requestResetGraph = () => {
     setConfirmState({
       open: true,
-      title: 'Reset Career Graph to sample data?',
+      title: 'Reset to Sample Workspace?',
       description:
-        'This restores the default Aarav Sharma sample profile, skills, projects, and chat history. An Undo option will appear briefly afterwards.',
-      confirmLabel: 'Reset Graph',
+        'This loads Aarav Sharma’s sample profile, skills, projects, and chat history. An Undo option will appear briefly afterwards.',
+      confirmLabel: 'Reset Workspace',
       destructive: true,
       onConfirm: executeResetGraph,
     });
@@ -872,6 +951,7 @@ export default function App() {
   const handleImportGraph = (imported: CareerGraph) => {
     const prevSnapshot = graph;
     setGraph(imported);
+    setOnboardingCompleted(true);
     pushToast({
       tone: 'success',
       title: 'Career Graph imported',
@@ -947,6 +1027,7 @@ export default function App() {
       const data = await parseApiJson<{
         reply: string;
         citations?: string[];
+        dataSources?: string[];
         actionLabel?: string;
         actionModule?: ModuleId;
       }>(res);
@@ -958,6 +1039,7 @@ export default function App() {
           role: 'agent',
           content: data.reply,
           citations: data.citations,
+          dataSources: data.dataSources,
           actionLabel: data.actionLabel,
           actionModule: data.actionModule,
         },
@@ -1019,13 +1101,22 @@ export default function App() {
     setMobileNavOpen(false);
   };
 
-  const openAiAgentFromHeader = () => {
-    if (window.innerWidth < 1024) {
-      setMobileAgentOpen(true);
-    } else {
-      agentInputRef.current?.focus();
-    }
+  const openAgentDrawer = () => {
+    setAgentDrawerOpen(true);
+    setTimeout(() => agentInputRef.current?.focus(), 80);
   };
+
+  if (!onboardingCompleted) {
+    return (
+      <>
+        <OnboardingFlow
+          onCompletePersonal={handleCompleteOnboardingPersonal}
+          onUseSampleWorkspace={handleUseSampleWorkspace}
+        />
+        <ToastBanner toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#070B16] text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row transition-colors duration-150">
@@ -1036,7 +1127,7 @@ export default function App() {
         Skip to main content
       </a>
 
-      {/* Mobile Header Bar (320px-safe, compact <=58px height) */}
+      {/* Mobile Header Bar */}
       <div className="lg:hidden sticky top-0 z-30 flex items-center justify-between gap-2 px-3 py-2 min-h-[56px] bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800/90 no-print">
         <div className="flex items-center gap-2 min-w-0">
           <button
@@ -1057,29 +1148,15 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleSelectModule('discover')}
-                title="View detailed career progress in Discover"
+                title="View readiness breakdown"
                 className="inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-violet-700 dark:text-violet-300 font-semibold truncate hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded"
               >
-                <span className="hidden min-[380px]:inline font-sans font-medium text-slate-500 dark:text-slate-400">
-                  Progress:
-                </span>
-                <span>{overallReadiness}%</span>
-                <span className="hidden sm:inline font-sans font-normal text-slate-500 dark:text-slate-400">
-                  complete
-                </span>
+                <span>{overallReadiness}% ready</span>
               </button>
             </div>
-            <div className="flex items-center gap-2 mt-0.5">
-              <div className="w-12 h-1 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden shrink-0">
-                <div
-                  className="h-full bg-violet-600 dark:bg-violet-500 transition-all duration-300"
-                  style={{ width: `${overallReadiness}%` }}
-                />
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {currentNav.step}. {currentNav.label}
-              </p>
-            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {currentNav.step}. {currentNav.label}
+            </p>
           </div>
         </div>
 
@@ -1102,11 +1179,12 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setMobileAgentOpen(true)}
+            onClick={openAgentDrawer}
+            aria-expanded={agentDrawerOpen}
             className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
             <Bot className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden min-[360px]:inline">AI Agent</span>
+            <span className="hidden min-[360px]:inline">AI Coach</span>
             <span className="min-[360px]:hidden">AI</span>
           </button>
         </div>
@@ -1121,7 +1199,7 @@ export default function App() {
         />
       )}
 
-      {/* Left Sidebar Rail (240px–256px desktop, fixed slide-over drawer on mobile) */}
+      {/* Left Sidebar Rail */}
       <aside
         aria-label="Workspace navigation and activity"
         className={`${
@@ -1137,7 +1215,7 @@ export default function App() {
                 CareerOS
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Student Career Graph
+                {graph.isSampleData ? 'Sample workspace' : graph.studentName}
               </p>
             </div>
             <button
@@ -1150,7 +1228,7 @@ export default function App() {
             </button>
           </div>
 
-          {/* North Star Readiness Summary */}
+          {/* Target Role Readiness Summary */}
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#11182B] border border-slate-200 dark:border-slate-800 space-y-2">
             <div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">Target Role</p>
@@ -1159,7 +1237,7 @@ export default function App() {
               </p>
             </div>
             <div className="flex items-center justify-between text-xs pt-1">
-              <span className="text-slate-500 dark:text-slate-400">Track Readiness</span>
+              <span className="text-slate-500 dark:text-slate-400">Role Readiness</span>
               <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
                 {overallReadiness}%
               </span>
@@ -1203,31 +1281,16 @@ export default function App() {
               );
             })}
           </nav>
-
-          {/* Mobile Drawer Actions (Reset Graph) */}
-          <div className="lg:hidden pt-2 border-t border-slate-200 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => {
-                setMobileNavOpen(false);
-                requestResetGraph();
-              }}
-              className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Reset Graph to Demo Data
-            </button>
-          </div>
         </div>
 
-        {/* Career Graph Event Log + Sidebar Footer */}
+        {/* Career Graph Event Log + Quiet Settings/Help Footer */}
         <div className="border-t border-slate-200 dark:border-slate-800/90">
           <div className="p-4 hidden lg:block">
             <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 mb-2">
-              Career Graph Activity
+              Recent Activity
             </p>
             <div className="space-y-2 max-h-36 overflow-y-auto pr-1 divide-y divide-slate-100 dark:divide-slate-800">
-              {graph.events.map((evt) => (
+              {graph.events.slice(0, 5).map((evt) => (
                 <div key={evt.id} className="pt-2 first:pt-0 text-xs">
                   <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-0.5">
                     <span className="font-medium text-violet-700 dark:text-violet-400">
@@ -1268,11 +1331,14 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Center Column: Top Header Bar + Onboarding Strip + Active Workspace */}
+      {/* Center Column: Top Header Bar + Active Workspace */}
       <div className="flex-1 flex flex-col min-w-0 pb-20 lg:pb-0">
         <header className="hidden lg:flex bg-white dark:bg-[#0B1120] border-b border-slate-200 dark:border-slate-800/90 px-6 xl:px-10 py-3 items-center justify-between gap-4 no-print">
-          <div className="flex items-center gap-5 min-w-0">
-            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 min-w-0">
+          <div className="flex items-center gap-4 min-w-0">
+            <nav
+              aria-label="Breadcrumb"
+              className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 min-w-0"
+            >
               <span className="font-semibold text-slate-900 dark:text-white whitespace-nowrap shrink-0">
                 CareerOS
               </span>
@@ -1284,20 +1350,17 @@ export default function App() {
 
             <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0" aria-hidden="true" />
 
-            {/* Explicit Header Career Progress Readout */}
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => handleSelectModule('discover')}
                 className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 hover:text-violet-700 dark:hover:text-violet-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 rounded"
-                title="View detailed progress in Discover"
               >
                 <span>
-                  Career progress:{' '}
+                  Readiness:{' '}
                   <strong className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
                     {overallReadiness}%
-                  </strong>{' '}
-                  complete
+                  </strong>
                 </span>
                 <span className="w-20 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden hidden xl:inline-block">
                   <span
@@ -1307,8 +1370,8 @@ export default function App() {
                 </span>
               </button>
               <Tooltip
-                content="Calculated from core skills required for your active North Star role. Boost skills in Learn and verify projects in Build."
-                label="How career progress is computed"
+                content="Mean proficiency across core skills required for your active target role. Click 'How this score works' inside Discover for full formula details."
+                label="About readiness score"
               />
             </div>
           </div>
@@ -1318,15 +1381,9 @@ export default function App() {
               type="button"
               onClick={() => setSettingsOpen(true)}
               className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white whitespace-nowrap transition-colors px-2 py-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800/70"
-              title="Edit student profile"
+              title="Profile & workspace settings"
             >
               {graph.studentName}
-              {graph.isSampleData && (
-                <span className="text-amber-700 dark:text-amber-400 font-medium">
-                  {' '}
-                  · Demo
-                </span>
-              )}
             </button>
 
             <button
@@ -1334,48 +1391,22 @@ export default function App() {
               onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
               aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
               title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+              className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
             >
               {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
             </button>
 
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
-              aria-label="Open Settings"
-              title="Settings (Alt+S)"
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
-            >
-              <Settings className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setHelpOpen(true)}
-              aria-label="Help and shortcuts"
-              title="Help & shortcuts"
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
-            >
-              <HelpCircle className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={requestResetGraph}
-              title="Reset Career Graph to sample data"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Reset</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={openAiAgentFromHeader}
+              onClick={openAgentDrawer}
+              aria-expanded={agentDrawerOpen}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
             >
               <Bot className="w-3.5 h-3.5" />
-              AI Agent
+              AI Career Coach
+              <span className="hidden xl:inline text-[10px] text-violet-200 font-mono">
+                Ctrl+K
+              </span>
             </button>
           </div>
         </header>
@@ -1385,77 +1416,27 @@ export default function App() {
           tabIndex={-1}
           className="flex-1 p-4 sm:p-6 lg:p-8 xl:p-10 pb-24 lg:pb-10 overflow-y-auto space-y-6 focus:outline-none"
         >
-          {/* Dismissible Prioritized 4-Step Quick-Start Onboarding Strip */}
-          {!onboardingDismissed && onboardingCompletedCount < onboardingSteps.length && (
-            <section
-              aria-label="Quick Start onboarding checklist"
-              className="max-w-5xl bg-white dark:bg-[#11182B] border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3 no-print"
+          {/* Explicit Sample Workspace Notice */}
+          {graph.isSampleData && (
+            <div
+              role="status"
+              className="max-w-5xl rounded-xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/90 dark:bg-amber-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 no-print"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  <span>Quick Start</span>
-                  <span className="font-mono tabular-nums text-violet-700 dark:text-violet-400">
-                    {onboardingCompletedCount} of {onboardingSteps.length} completed
-                  </span>
-                  {graph.isSampleData && (
-                    <span className="text-[11px] font-normal text-amber-700 dark:text-amber-400">
-                      · Demo Data Active
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setSettingsOpen(true)}
-                    className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline"
-                  >
-                    Personalize Profile
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setOnboardingDismissed(true)}
-                    aria-label="Dismiss quick start guide"
-                    className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+              <div className="text-xs text-amber-950 dark:text-amber-200">
+                <span className="font-semibold">Sample workspace</span>{' '}
+                <span className="text-amber-800 dark:text-amber-300">
+                  — Exploring {graph.studentName}&apos;s demo profile and sample listings. Create your own workspace to track your real progress.
+                </span>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                {onboardingSteps.map((step) => (
-                  <button
-                    key={step.id}
-                    type="button"
-                    onClick={() => {
-                      if (step.action === 'settings') {
-                        setSettingsOpen(true);
-                      } else {
-                        handleSelectModule(step.action);
-                      }
-                    }}
-                    className={`min-h-[42px] flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg border text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
-                      step.done
-                        ? 'border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/60 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-300'
-                        : 'border-slate-200 dark:border-slate-700/90 bg-slate-50/70 dark:bg-[#0D1426] hover:border-violet-500 text-slate-700 dark:text-slate-200'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      {step.done ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      ) : (
-                        <Circle className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
-                      )}
-                      <span className="truncate font-medium">
-                        {step.stepNum}. {step.label}
-                      </span>
-                    </span>
-                    <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />
-                  </button>
-                ))}
-              </div>
-            </section>
+              <button
+                type="button"
+                onClick={handleStartPersonalSetup}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-600 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+              >
+                Switch to my workspace
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           )}
 
           {activeModule === 'discover' && (
@@ -1481,13 +1462,15 @@ export default function App() {
             <LearnModule
               graph={graph}
               onCompleteModule={handleCompleteLearnModule}
+              onUpdateModuleStatus={handleUpdateLearnStatus}
+              onNavigate={handleSelectModule}
             />
           )}
 
           {activeModule === 'build' && (
             <BuildModule
               graph={graph}
-              onVerifyProject={handleVerifyProject}
+              onRecordEvaluationAttempt={handleRecordEvaluationAttempt}
               onAddCustomProject={handleAddCustomProject}
               onUpdateProject={handleUpdateProject}
               onDuplicateProject={handleDuplicateProject}
@@ -1500,8 +1483,8 @@ export default function App() {
             <OpportunitiesModule
               graph={graph}
               computeMatchScore={computeMatchScore}
-              onToggleJoin={handleToggleOpportunity}
-              onUpdateNotes={handleUpdateOppNotes}
+              onUpdateOpportunity={handleUpdateOpportunity}
+              onAddOpportunity={handleAddOpportunity}
             />
           )}
 
@@ -1510,6 +1493,8 @@ export default function App() {
               graph={graph}
               onNavigate={handleSelectModule}
               onUpdateOverrides={handleUpdateIdentityOverrides}
+              onUpdateProject={handleUpdateProject}
+              onOpenSettings={() => setSettingsOpen(true)}
               onNotify={(title, tone = 'success') => pushToast({ tone, title })}
             />
           )}
@@ -1520,8 +1505,7 @@ export default function App() {
               computeMatchScore={computeMatchScore}
               interviewHistory={interviewHistory}
               onSaveInterviewRecord={handleSaveInterviewRecord}
-              onApplyJob={handleApplyJob}
-              onWithdrawJob={handleWithdrawJob}
+              onUpdateJob={handleUpdateJob}
               onToggleSaveJob={handleToggleSaveJob}
               onAddCustomJob={handleAddCustomJob}
               onDeleteJob={handleDeleteJob}
@@ -1532,7 +1516,7 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (5 clean items with large touch targets) */}
+      {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile quick navigation"
         className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-sm border-t border-slate-200 dark:border-slate-800/90 px-1.5 py-1.5 grid grid-cols-5 gap-1 no-print"
@@ -1558,14 +1542,15 @@ export default function App() {
         })}
       </nav>
 
-      {/* Right Dock: Persistent AI Career Agent */}
+      {/* Collapsible Right Drawer: AI Career Agent */}
       <AgentDock
+        isOpen={agentDrawerOpen}
+        activeModule={activeModule}
         messages={messages}
         chatInput={chatInput}
         isThinking={isAgentThinking}
-        mobileOpen={mobileAgentOpen}
         inputRef={agentInputRef}
-        onCloseMobile={() => setMobileAgentOpen(false)}
+        onClose={() => setAgentDrawerOpen(false)}
         onChatInputChange={setChatInput}
         onSendMessage={sendToAgent}
         onRegenerateLast={handleRegenerateLast}
@@ -1581,6 +1566,7 @@ export default function App() {
         theme={theme}
         onboardingDismissed={onboardingDismissed}
         onRestoreOnboarding={() => setOnboardingDismissed(false)}
+        onStartOnboarding={handleStartPersonalSetup}
         onClose={() => setSettingsOpen(false)}
         onToggleTheme={setTheme}
         onUpdateProfile={handleUpdateProfile}

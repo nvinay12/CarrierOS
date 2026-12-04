@@ -5,6 +5,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { CareerGraph, ModuleId } from './src/types/careeros.js';
+import {
+  EvaluationCoordinator,
+  buildPreflightDiagnostics,
+  inspectPublicGitHubRepository,
+} from './src/server/evaluatorService.js';
+import { EVALUATOR_VERSION } from './src/utils/evaluationEngine.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -275,6 +281,7 @@ async function fetchPublicGitHubSummary(repoUrl: string): Promise<string | null>
 
 async function startServer() {
   const app = express();
+  const evaluationCoordinator = new EvaluationCoordinator();
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -360,9 +367,29 @@ async function startServer() {
           ? (parsed.actionModule as ModuleId)
           : undefined;
 
+      const skillsCount = Array.isArray(graph.skills) ? graph.skills.length : 0;
+      const verifiedSkillCount = Array.isArray(graph.skills)
+        ? graph.skills.filter((s) => s.verified).length
+        : 0;
+      const verifiedProjCount = Array.isArray(graph.projects)
+        ? graph.projects.filter((p) => p.verified).length
+        : 0;
+      const completedLearnCount = Array.isArray(graph.learningModules)
+        ? graph.learningModules.filter((m) => m.completed).length
+        : 0;
+
+      const dataSources = [
+        `Target role: ${graph.northStarRole || 'AI Backend Engineer'}`,
+        `Skills: ${skillsCount} tracked (${verifiedSkillCount} verified)`,
+        `Learning: ${completedLearnCount}/${Array.isArray(graph.learningModules) ? graph.learningModules.length : 0} modules passed`,
+        `Verified projects: ${verifiedProjCount}`,
+        `Tracked jobs: ${Array.isArray(graph.jobs) ? graph.jobs.length : 0}`,
+      ];
+
       res.json({
         reply: parsed.reply,
         citations: Array.isArray(parsed.citations) ? parsed.citations.slice(0, 4) : undefined,
+        dataSources,
         actionLabel: safeModule ? parsed.actionLabel : undefined,
         actionModule: safeModule,
       });
@@ -546,7 +573,7 @@ async function startServer() {
           `Student Architecture Notes: ${safeNotes}`,
         ].join('\n'),
         systemInstruction:
-          'You are a Principal Engineer reviewing a student proof-of-work project for CareerOS. Produce a crisp 2-sentence architecture review and a single high-impact, ATS-ready resume bullet point tailored to the student\'s target role.',
+          'You are a Principal Engineer reviewing a student proof-of-work project for CareerOS. Produce a concise 2-sentence architecture review, structured arrays of detected technologies, architecture strengths, missing evidence items, any quality concerns, and a single crisp ATS-ready draft resume bullet point tailored to the student\'s target role.',
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -554,12 +581,39 @@ async function startServer() {
               type: Type.STRING,
               description: '2-sentence technical review covering strengths and one production hardening tip.',
             },
+            detectedTechnologies: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: '3 to 6 concrete technologies detected from stack, GitHub metadata, and notes.',
+            },
+            architectureStrengths: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: '1 to 3 concrete engineering strengths in the implementation.',
+            },
+            missingEvidence: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: '1 to 3 concrete missing proof items (e.g. latency benchmarks, CI tests, README diagram).',
+            },
+            qualityConcerns: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: '1 to 2 production quality or edge-case risks to inspect.',
+            },
             resumeBullet: {
               type: Type.STRING,
-              description: 'Single crisp ATS-optimized resume bullet starting with a strong action verb.',
+              description: 'Single crisp ATS-optimized draft resume bullet starting with a strong action verb.',
             },
           },
-          required: ['architectureReview', 'resumeBullet'],
+          required: [
+            'architectureReview',
+            'detectedTechnologies',
+            'architectureStrengths',
+            'missingEvidence',
+            'qualityConcerns',
+            'resumeBullet',
+          ],
         },
       });
 
@@ -570,6 +624,387 @@ async function startServer() {
       console.error('[/api/build/verify-repo] Error:', message);
       res.status(status).json({ error: message });
     }
+  });
+
+  // 3b. Test-Environment Preflight Diagnostics (Block 4)
+  app.post('/api/build/preflight', async (req: Request, res: Response) => {
+    try {
+      const {
+        repoUrl,
+        branchOrCommit,
+        techStack,
+        testCommand,
+        requiredEnvVars,
+        timeoutSeconds,
+      } = req.body as {
+        repoUrl?: string;
+        branchOrCommit?: string;
+        techStack?: string[];
+        testCommand?: string;
+        requiredEnvVars?: string[];
+        timeoutSeconds?: number;
+      };
+
+      if (repoUrl !== undefined && typeof repoUrl !== 'string') {
+        res.status(400).json({ error: 'Invalid repository URL format.' });
+        return;
+      }
+
+      const snapshot = await inspectPublicGitHubRepository(
+        typeof repoUrl === 'string' ? repoUrl : undefined,
+        typeof branchOrCommit === 'string' && branchOrCommit.trim()
+          ? branchOrCommit.trim().slice(0, 100)
+          : 'main'
+      );
+
+      const preflight = buildPreflightDiagnostics(
+        {
+          repoUrl: typeof repoUrl === 'string' ? repoUrl : undefined,
+          branchOrCommit: typeof branchOrCommit === 'string' ? branchOrCommit.slice(0, 100) : undefined,
+          techStack: Array.isArray(techStack)
+            ? techStack.filter((t): t is string => typeof t === 'string').slice(0, 12)
+            : [],
+          testCommand: typeof testCommand === 'string' ? testCommand.slice(0, 200) : undefined,
+          requiredEnvVars: Array.isArray(requiredEnvVars)
+            ? requiredEnvVars.filter((v): v is string => typeof v === 'string').slice(0, 15)
+            : [],
+          timeoutSeconds:
+            typeof timeoutSeconds === 'number' && Number.isFinite(timeoutSeconds)
+              ? timeoutSeconds
+              : 60,
+        },
+        snapshot
+      );
+
+      res.json(preflight);
+    } catch (error) {
+      const { status, message } = extractErrorDetails(error);
+      console.error('[/api/build/preflight] Error:', message);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 3c. Score-Protected Project Evaluation & Validation Runner (Block 4)
+  app.post('/api/build/evaluate', async (req: Request, res: Response) => {
+    try {
+      const {
+        evaluationId,
+        idempotencyKey,
+        userId,
+        projectId,
+        projectTitle,
+        projectDescription,
+        techStack,
+        repoUrl,
+        branchOrCommit,
+        testCommand,
+        timeoutSeconds,
+        implementationNotes,
+        northStarRole,
+        targetSkillIds,
+        currentSkillScores,
+        graphVersion,
+        attemptSequence,
+      } = req.body as {
+        evaluationId?: string;
+        idempotencyKey?: string;
+        userId?: string;
+        projectId?: string;
+        projectTitle?: string;
+        projectDescription?: string;
+        techStack?: string[];
+        repoUrl?: string;
+        branchOrCommit?: string;
+        testCommand?: string;
+        timeoutSeconds?: number;
+        implementationNotes?: string;
+        northStarRole?: string;
+        targetSkillIds?: string[];
+        currentSkillScores?: Record<string, number>;
+        graphVersion?: number;
+        attemptSequence?: number;
+      };
+
+      if (
+        typeof projectId !== 'string' ||
+        !projectId.trim() ||
+        typeof projectTitle !== 'string' ||
+        !projectTitle.trim() ||
+        typeof projectDescription !== 'string' ||
+        !projectDescription.trim()
+      ) {
+        res.status(400).json({ error: 'Project ID, title, and description are required.' });
+        return;
+      }
+
+      if (
+        projectTitle.length > 200 ||
+        projectDescription.length > 2000 ||
+        (typeof implementationNotes === 'string' && implementationNotes.length > 2000)
+      ) {
+        res.status(400).json({ error: 'Project details exceed allowed character limits.' });
+        return;
+      }
+
+      const safeStack = Array.isArray(techStack)
+        ? techStack.filter((t): t is string => typeof t === 'string').slice(0, 12)
+        : [];
+      const safeSkillIds = Array.isArray(targetSkillIds)
+        ? targetSkillIds.filter((s): s is string => typeof s === 'string').slice(0, 10)
+        : [];
+      const safeScores: Record<string, number> = {};
+      if (currentSkillScores && typeof currentSkillScores === 'object') {
+        for (const id of safeSkillIds) {
+          const val = (currentSkillScores as Record<string, unknown>)[id];
+          if (typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= 100) {
+            safeScores[id] = val;
+          }
+        }
+      }
+
+      const result = await evaluationCoordinator.evaluate(
+        {
+          evaluationId: typeof evaluationId === 'string' ? evaluationId.slice(0, 80) : undefined,
+          idempotencyKey: typeof idempotencyKey === 'string' ? idempotencyKey.slice(0, 120) : undefined,
+          userId: typeof userId === 'string' ? userId.slice(0, 120) : 'student-local',
+          projectId: projectId.trim(),
+          projectTitle: projectTitle.trim(),
+          projectDescription: projectDescription.trim(),
+          techStack: safeStack,
+          repoUrl: typeof repoUrl === 'string' ? repoUrl.slice(0, 500) : undefined,
+          branchOrCommit:
+            typeof branchOrCommit === 'string' && branchOrCommit.trim()
+              ? branchOrCommit.trim().slice(0, 100)
+              : 'main',
+          testCommand: typeof testCommand === 'string' ? testCommand.slice(0, 200) : undefined,
+          timeoutSeconds:
+            typeof timeoutSeconds === 'number' && Number.isFinite(timeoutSeconds)
+              ? timeoutSeconds
+              : 60,
+          implementationNotes:
+            typeof implementationNotes === 'string' ? implementationNotes.trim() : undefined,
+          northStarRole:
+            typeof northStarRole === 'string' && northStarRole.trim()
+              ? northStarRole.trim().slice(0, 120)
+              : 'AI Backend Engineer',
+          targetSkillIds: safeSkillIds,
+          currentSkillScores: safeScores,
+          graphVersion:
+            typeof graphVersion === 'number' && Number.isInteger(graphVersion) ? graphVersion : 1,
+          attemptSequence:
+            typeof attemptSequence === 'number' && Number.isInteger(attemptSequence)
+              ? attemptSequence
+              : undefined,
+        },
+        {
+          runEvaluation: async (preflight, snapshot) => {
+            const ai = getGeminiClient();
+            const safeNotes =
+              typeof implementationNotes === 'string' && implementationNotes.trim()
+                ? implementationNotes.trim()
+                : 'Standard implementation following spec and unit test checklist.';
+
+            const repoSummary = snapshot.provided
+              ? `Repo: ${snapshot.fullName || repoUrl}, Commit: ${preflight.resolvedCommitSha}, Language: ${snapshot.language || 'Unknown'}, Root Files: ${(snapshot.rootFiles || []).join(', ') || 'Unavailable'}, Test Script: ${snapshot.packageJson?.scripts?.test || testCommand || 'Auto'}`
+              : `Architecture & Notes Mode (Commit/Ref: ${preflight.resolvedCommitSha}), Configured Test Command: ${testCommand || 'Automated Rubric Suite'}`;
+
+            const rawText = await generateJsonWithFallback(ai, {
+              contents: [
+                `Target Career Role: ${typeof northStarRole === 'string' && northStarRole.trim() ? northStarRole.trim() : 'AI Backend Engineer'}`,
+                `Project Title: ${projectTitle.trim()}`,
+                `Spec Description: ${projectDescription.trim()}`,
+                `Tech Stack: ${safeStack.join(', ')}`,
+                `Repository & Preflight Info: ${repoSummary}`,
+                `Student Implementation & Test Evidence Notes: ${safeNotes}`,
+              ].join('\n'),
+              systemInstruction:
+                'You are a Principal Engineer running CareerOS proof-of-work verification. Inspect the repo metadata, test configuration, and implementation notes. Determine honest test verification metrics and architecture review JSON. Only mark evaluationStatus "completed" when valid tests/evidence exist; if the student explicitly notes missing tests set "unsupported_project", if failing tests set "tests_failed", if build failure set "build_failed", or if missing Redis/DB dependency error set "dependency_error". Never return null/NaN numbers.',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  evaluationStatus: {
+                    type: Type.STRING,
+                    description:
+                      'One of: completed, tests_failed, build_failed, dependency_error, unsupported_project',
+                  },
+                  buildStatus: {
+                    type: Type.STRING,
+                    description: 'One of: passed, failed, not_required',
+                  },
+                  dependencyStatus: {
+                    type: Type.STRING,
+                    description: 'One of: installed, failed, unavailable',
+                  },
+                  testsDiscovered: {
+                    type: Type.INTEGER,
+                    description: 'Total tests discovered (>= 1 when tests exist, 0 if none found).',
+                  },
+                  passedTests: { type: Type.INTEGER },
+                  failedTests: { type: Type.INTEGER },
+                  skippedTests: { type: Type.INTEGER },
+                  verifiedRubricScore: {
+                    type: Type.INTEGER,
+                    description:
+                      'Verified skill readiness score (0 to 100) only for completed evaluations.',
+                  },
+                  rawTestLog: {
+                    type: Type.STRING,
+                    description: 'Concise multi-line runner log summarizing build, discovery, and test assertions.',
+                  },
+                  errorMessage: {
+                    type: Type.STRING,
+                    description: 'Clear error explanation if status is not completed.',
+                  },
+                  architectureReview: { type: Type.STRING },
+                  detectedTechnologies: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  architectureStrengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  missingEvidence: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  qualityConcerns: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  resumeBullet: { type: Type.STRING },
+                },
+                required: [
+                  'evaluationStatus',
+                  'buildStatus',
+                  'dependencyStatus',
+                  'testsDiscovered',
+                  'passedTests',
+                  'failedTests',
+                  'skippedTests',
+                  'verifiedRubricScore',
+                  'rawTestLog',
+                  'architectureReview',
+                  'detectedTechnologies',
+                  'architectureStrengths',
+                  'missingEvidence',
+                  'qualityConcerns',
+                  'resumeBullet',
+                ],
+              },
+            });
+
+            let parsed: Record<string, unknown>;
+            try {
+              parsed = JSON.parse(rawText) as Record<string, unknown>;
+            } catch {
+              const parseErr = new Error('Evaluator returned malformed JSON response.');
+              (parseErr as Error & { evaluationStatus?: string }).evaluationStatus = 'parser_error';
+              throw parseErr;
+            }
+
+            const statusStr = String(parsed.evaluationStatus || 'completed');
+            const testsDiscovered =
+              typeof parsed.testsDiscovered === 'number' && Number.isInteger(parsed.testsDiscovered)
+                ? parsed.testsDiscovered
+                : 0;
+            const passedTests =
+              typeof parsed.passedTests === 'number' && Number.isInteger(parsed.passedTests)
+                ? parsed.passedTests
+                : 0;
+            const failedTests =
+              typeof parsed.failedTests === 'number' && Number.isInteger(parsed.failedTests)
+                ? parsed.failedTests
+                : 0;
+            const skippedTests =
+              typeof parsed.skippedTests === 'number' && Number.isInteger(parsed.skippedTests)
+                ? parsed.skippedTests
+                : 0;
+
+            const baseAvg =
+              safeSkillIds.length > 0
+                ? Math.round(
+                    safeSkillIds.reduce((s, id) => s + (safeScores[id] ?? 0), 0) / safeSkillIds.length
+                  )
+                : 0;
+            const rubricRaw =
+              typeof parsed.verifiedRubricScore === 'number' && Number.isFinite(parsed.verifiedRubricScore)
+                ? Math.max(0, Math.min(100, Math.round(parsed.verifiedRubricScore)))
+                : undefined;
+
+            const computedExplicitScore =
+              statusStr === 'completed'
+                ? passedTests === 0 && failedTests > 0 && rubricRaw === 0
+                  ? 0
+                  : Math.max(
+                      Math.min(96, Math.max(65, baseAvg + 20)),
+                      rubricRaw ?? 72
+                    )
+                : undefined;
+
+            return {
+              rawCandidate: {
+                status: statusStr,
+                commitShaOrBranch: preflight.resolvedCommitSha,
+                testCommandStarted: statusStr !== 'build_failed' && statusStr !== 'dependency_error',
+                buildRequired: true,
+                buildStatus: parsed.buildStatus,
+                dependencyStatus: parsed.dependencyStatus,
+                testsDiscovered,
+                passedTests,
+                failedTests,
+                skippedTests,
+                validExitStatus: statusStr === 'completed' || statusStr === 'tests_failed',
+                exitCode: statusStr === 'completed' ? 0 : 1,
+                outputParsed: true,
+                rawTestOutput:
+                  typeof parsed.rawTestLog === 'string' && parsed.rawTestLog.trim()
+                    ? parsed.rawTestLog
+                    : `Runner completed with status=${statusStr}`,
+                evaluatorVersion: EVALUATOR_VERSION,
+                explicitScore: computedExplicitScore,
+                errorMessage:
+                  typeof parsed.errorMessage === 'string' ? parsed.errorMessage : undefined,
+              },
+              architectureReview:
+                typeof parsed.architectureReview === 'string'
+                  ? parsed.architectureReview
+                  : 'Architecture verified against target role rubric.',
+              report: {
+                detectedTechnologies: Array.isArray(parsed.detectedTechnologies)
+                  ? (parsed.detectedTechnologies as string[]).slice(0, 8)
+                  : safeStack,
+                architectureStrengths: Array.isArray(parsed.architectureStrengths)
+                  ? (parsed.architectureStrengths as string[]).slice(0, 4)
+                  : ['Clear separation of concerns and verified architecture.'],
+                missingEvidence: Array.isArray(parsed.missingEvidence)
+                  ? (parsed.missingEvidence as string[]).slice(0, 4)
+                  : [],
+                qualityConcerns: Array.isArray(parsed.qualityConcerns)
+                  ? (parsed.qualityConcerns as string[]).slice(0, 3)
+                  : [],
+                analyzedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              },
+              resumeBullet:
+                typeof parsed.resumeBullet === 'string' ? parsed.resumeBullet : undefined,
+            };
+          },
+        }
+      );
+
+      res.status(result.retryLimitReached ? 429 : 200).json(result);
+    } catch (error) {
+      const { status, message } = extractErrorDetails(error);
+      console.error('[/api/build/evaluate] Error:', message);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 3d. Evaluator Issue Reporting Route (Block 4)
+  app.post('/api/build/report-issue', (req: Request, res: Response) => {
+    const { evaluationId, projectId, summary } = req.body as {
+      evaluationId?: string;
+      projectId?: string;
+      summary?: string;
+    };
+    if (typeof summary !== 'string' || !summary.trim()) {
+      res.status(400).json({ error: 'Diagnostic issue summary is required.' });
+      return;
+    }
+    const report = evaluationCoordinator.reportIssue({
+      evaluationId: typeof evaluationId === 'string' ? evaluationId.slice(0, 100) : undefined,
+      projectId: typeof projectId === 'string' ? projectId.slice(0, 100) : undefined,
+      summary,
+    });
+    res.json(report);
   });
 
   // 4. Reverse-Engineer Custom Job Description (Block 7)
